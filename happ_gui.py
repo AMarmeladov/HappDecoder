@@ -3677,16 +3677,22 @@ class DecoderApp:
 
     def apply_geometry(self):
         # Geometry is in physical pixels, while tk scaling only enlarges fonts.
-        # Never divide the screen size by the scaling factor: at 4K/250% that
-        # produced a window far smaller than the enlarged widgets.
+        # Scale the target window together with the DPI instead of dividing the
+        # screen size by it: at 4K/250% the old code produced a tiny window.
         sw = max(800, self.root.winfo_screenwidth())
         sh = max(600, self.root.winfo_screenheight())
-        w = min(sw - 40, max(1120, min(int(sw * 0.82), 1760)))
-        h = min(sh - 60, max(720, min(int(sh * 0.90), 1280)))
+        try:
+            dpi_scale = max(1.0, float(self.root.tk.call("tk", "scaling")) / (96.0 / 72.0))
+        except Exception:
+            dpi_scale = 1.0
+        w = min(sw - 40, int(1280 * dpi_scale))
+        h = min(sh - 60, int(900 * dpi_scale))
+        w = max(min(760, sw - 20), w)
+        h = max(min(520, sh - 40), h)
         x = max(0, (sw - w) // 2)
         y = max(0, (sh - h) // 2)
         self.root.geometry(f"{w}x{h}+{x}+{y}")
-        self.root.minsize(min(1040, w), min(680, h))
+        self.root.minsize(min(int(900 * dpi_scale), w), min(int(600 * dpi_scale), h))
 
     def scroll_area(self, parent):
         """Vertical-only scrollable page so every button stays reachable at
