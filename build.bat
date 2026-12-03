@@ -12,6 +12,7 @@ python -m PyInstaller ^
   --windowed ^
   --name HappDecoder ^
   --icon icon.ico ^
+  --add-data "icon.ico;." ^
   --collect-all curl_cffi ^
   --collect-all certifi ^
   happ_gui.py

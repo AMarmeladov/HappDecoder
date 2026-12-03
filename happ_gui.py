@@ -60,9 +60,17 @@ try:
 except ImportError:
     HAS_SOCKS = False
 
+try:
+    from PIL import Image as PILImage, ImageTk
+    HAS_PIL = True
+except ImportError:
+    PILImage = None
+    ImageTk = None
+    HAS_PIL = False
+
 
 APP_NAME = "HappDecoder"
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 
 
 def app_dir():
@@ -244,6 +252,56 @@ def _android(label, ver, model, names=None):
     }
 
 
+def _android_tv(label, ver, model, names=None):
+    base = (
+        f"Mozilla/5.0 (Linux; Android {ver}; {model}) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/125.0.6422.113 Safari/537.36"
+    )
+    return {
+        "os": "AndroidTV",
+        "ver": ver,
+        "model": model,
+        "impersonate": "chrome",
+        "ua": base + " Happ/4.3.0",
+        "names": names or [model],
+        "mobile": False
+    }
+
+
+def _desktop(os_name, ver, model, ua, names, impersonate="chrome"):
+    return {
+        "os": os_name,
+        "ver": ver,
+        "model": model,
+        "impersonate": impersonate,
+        "ua": ua,
+        "names": names,
+        "mobile": False
+    }
+
+
+def _macos(label, ver, model, names):
+    return _desktop(
+        "macOS", ver, model,
+        f"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 "
+        f"(KHTML, like Gecko) Version/{ver} Safari/605.1.15 Happ/4.3.0",
+        names, "safari")
+
+
+def _windows(label, ver, model, names):
+    return _desktop(
+        "Windows", ver, model,
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Happ/4.3.0",
+        names)
+
+
+def _unix(os_name, ver, model, names, token="X11; Linux x86_64"):
+    ua = (f"Mozilla/5.0 ({token}) AppleWebKit/537.36 "
+          f"(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Happ/4.3.0")
+    return _desktop(os_name, ver, model, ua, names)
+
+
 DEVICES = {
     "iPhone 15 Pro Max (iOS)": _ios("iPhone 15 Pro Max", "17.5", "iPhone15,3",
                                     ["iPhone 15 Pro Max", "iPhone 15 Pro", "iPhone 14 Pro"]),
@@ -257,6 +315,14 @@ DEVICES = {
                             ["iPhone XR", "iPhone XS", "iPhone XS Max"]),
     "iPhone SE 2022 (iOS)": _ios("iPhone SE 2022", "17.4", "iPhone14,6",
                                  ["iPhone SE 2022", "iPhone SE 2020"]),
+    "iPhone 16 Pro Max (iOS)": _ios("iPhone 16 Pro Max", "18.2", "iPhone17,2",
+                                    ["iPhone 16 Pro Max", "iPhone 16 Pro", "iPhone 15 Pro Max"]),
+    "iPhone 16 (iOS)": _ios("iPhone 16", "18.2", "iPhone17,3",
+                            ["iPhone 16", "iPhone 16 Plus", "iPhone 15"]),
+    "iPhone 15 Pro (iOS)": _ios("iPhone 15 Pro", "17.6", "iPhone16,1",
+                                ["iPhone 15 Pro", "iPhone 15", "iPhone 14 Pro"]),
+    "iPhone 14 (iOS)": _ios("iPhone 14", "17.5", "iPhone14,7",
+                            ["iPhone 14", "iPhone 14 Plus", "iPhone 13"]),
     "Samsung Galaxy A54 (Android)": _android("Galaxy A54", "14", "SM-A546B", ["Galaxy A54", "Galaxy A54 5G"]),
     "Samsung Galaxy A55 (Android)": _android("Galaxy A55", "14", "SM-A556B", ["Galaxy A55", "Galaxy A55 5G"]),
     "Samsung Galaxy A34 (Android)": _android("Galaxy A34", "13", "SM-A346B", ["Galaxy A34", "Galaxy A34 5G"]),
@@ -283,6 +349,40 @@ DEVICES = {
                                             ["Moto G84", "Moto G54", "Moto G73"]),
     "Google Pixel 8 Pro (Android)": _android("Pixel 8 Pro", "14", "Pixel 8 Pro",
                                              ["Pixel 8 Pro", "Pixel 8", "Pixel 7a"]),
+    "Samsung Galaxy S25 Ultra (Android)": _android("Galaxy S25 Ultra", "15", "SM-S938B",
+                                                   ["Galaxy S25 Ultra", "Galaxy S25+", "Galaxy S24 Ultra"]),
+    "Samsung Galaxy S24 (Android)": _android("Galaxy S24", "14", "SM-S921B",
+                                             ["Galaxy S24", "Galaxy S24+", "Galaxy S23"]),
+    "Google Pixel 9 Pro (Android)": _android("Pixel 9 Pro", "15", "Pixel 9 Pro",
+                                             ["Pixel 9 Pro", "Pixel 9", "Pixel 9 Pro XL"]),
+    "Google Pixel 8a (Android)": _android("Pixel 8a", "14", "Pixel 8a",
+                                          ["Pixel 8a", "Pixel 8", "Pixel 7a"]),
+    "Xiaomi 14 (Android)": _android("Xiaomi 14", "14", "23127PN0CG",
+                                    ["Xiaomi 14", "Xiaomi 14 Ultra", "Xiaomi 13"]),
+    "Xiaomi Redmi Note 14 Pro (Android)": _android("Redmi Note 14 Pro", "14", "Redmi Note 14 Pro",
+                                                   ["Redmi Note 14 Pro", "Redmi Note 14", "Redmi Note 13 Pro"]),
+    "OnePlus 12 (Android)": _android("OnePlus 12", "14", "CPH2581",
+                                     ["OnePlus 12", "OnePlus 12R", "OnePlus 11"]),
+    "Nothing Phone 2 (Android)": _android("Nothing Phone 2", "14", "A065",
+                                          ["Nothing Phone 2", "Nothing Phone 2a", "Nothing Phone 1"]),
+    "Sony Xperia 1 VI (Android)": _android("Xperia 1 VI", "14", "XQ-EC72",
+                                           ["Xperia 1 VI", "Xperia 1 V", "Xperia 5 V"]),
+    "ASUS ROG Phone 8 (Android)": _android("ROG Phone 8", "14", "AI2401",
+                                           ["ROG Phone 8", "ROG Phone 7", "ROG Phone 6"]),
+    "Honor Magic6 Pro (Android)": _android("Magic6 Pro", "14", "BVL-N49",
+                                           ["Magic6 Pro", "Magic5 Pro", "Honor 90"]),
+    "Huawei P60 Pro (Android)": _android("P60 Pro", "12", "MNA-LX9",
+                                         ["P60 Pro", "P50 Pro", "Mate 50 Pro"]),
+    "Realme GT 6 (Android)": _android("Realme GT 6", "14", "RMX3851",
+                                      ["Realme GT 6", "Realme GT 5", "Realme 12 Pro"]),
+    "NVIDIA Shield TV (AndroidTV)": _android_tv("SHIELD Android TV", "11", "SHIELD Android TV",
+                                                ["SHIELD Android TV", "SHIELD TV Pro"]),
+    "Xiaomi TV Box S (AndroidTV)": _android_tv("MiBox S", "11", "MiBox S",
+                                               ["MiBox S", "Mi TV Stick", "Mi TV Box"]),
+    "Chromecast Google TV (AndroidTV)": _android_tv("Chromecast HD", "12", "Chromecast HD",
+                                                    ["Chromecast HD", "Chromecast 4K"]),
+    "Google TV Streamer (AndroidTV)": _android_tv("Google TV Streamer", "14", "Google TV Streamer",
+                                                  ["Google TV Streamer", "Chromecast 4K"]),
     "MacBook Pro (macOS)": {
         "os": "macOS",
         "ver": "14.5",
@@ -301,15 +401,29 @@ DEVICES = {
         "names": ["Desktop PC", "ASUS ROG", "Lenovo Legion"],
         "mobile": False
     },
-    "Linux (Ubuntu)": {
-        "os": "Linux",
-        "ver": "24.04",
-        "model": "Ubuntu",
-        "impersonate": "chrome",
-        "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36 Happ/4.3.0",
-        "names": ["Ubuntu Desktop", "Fedora Workstation"],
-        "mobile": False
-    },
+    "MacBook Air M3 (macOS)": _macos("MacBook Air M3", "15.1", "Mac15,12",
+                                     ["MacBook Air 15", "MacBook Air 13", "MacBook Pro 14"]),
+    "Mac mini M2 (macOS)": _macos("Mac mini M2", "14.6", "Mac14,3",
+                                  ["Mac mini", "Mac Studio", "iMac 24"]),
+    "iMac 24 M3 (macOS)": _macos("iMac 24 M3", "15.0", "Mac15,5",
+                                 ["iMac 24", "iMac 27", "Mac Studio"]),
+    "Windows 10 PC": _windows("Windows 10 PC", "10", "Desktop",
+                              ["Desktop PC", "ASUS ROG", "Lenovo Legion"]),
+    "Windows 11 Laptop": _windows("Windows 11 Laptop", "11", "Laptop",
+                                  ["Laptop", "ASUS Zenbook", "Lenovo ThinkPad"]),
+    "Linux (Ubuntu 24.04)": _unix("Linux", "24.04", "Ubuntu 24.04",
+                                  ["Ubuntu Desktop", "Ubuntu LTS", "Ubuntu Server"]),
+    "Linux (Fedora 41)": _unix("Linux", "41", "Fedora 41",
+                               ["Fedora Workstation", "Fedora KDE"]),
+    "Linux (Arch)": _unix("Linux", "rolling", "Arch Linux",
+                          ["Arch Linux", "EndeavourOS", "Manjaro"]),
+    "Linux (Debian 12)": _unix("Linux", "12", "Debian 12",
+                               ["Debian", "Debian Desktop", "Debian Server"]),
+    "Linux (Mint 22)": _unix("Linux", "22", "Linux Mint 22",
+                             ["Linux Mint", "Linux Mint Cinnamon"]),
+    "FreeBSD 14 (*NIX)": _unix("FreeBSD", "14.1", "FreeBSD amd64",
+                               ["FreeBSD", "FreeBSD Desktop", "FreeBSD Server"],
+                               token="X11; FreeBSD amd64"),
 }
 
 # ---------------------------------------------------------------------------
@@ -359,6 +473,19 @@ CLIENT_IDENTITY_PROFILES = {
                          for v in ("11_10.0.26200", "10_10.0.19045", "11_10.0.26100")],
             "models": ["DESKTOP-{host}_x86_64"],
         },
+        "Linux (*NIX)": {
+            "hwid": "uuid", "device_os": "Linux",
+            "variants": [("Happ/4.5.4/Linux/2610141139602", v)
+                         for v in ("24.04", "23.10", "22.04", "rolling")],
+            "models": ["Linux x86_64", "Ubuntu 24.04", "Fedora 41",
+                       "Arch Linux", "Debian 12"],
+        },
+        "FreeBSD (*NIX)": {
+            "hwid": "uuid", "device_os": "FreeBSD",
+            "variants": [("Happ/4.5.4/FreeBSD/2610141139602", v)
+                         for v in ("14.1", "13.3", "14.0")],
+            "models": ["FreeBSD amd64", "FreeBSD x86_64"],
+        },
     },
     "INCY": {
         "Android": {
@@ -395,22 +522,38 @@ CLIENT_IDENTITY_PROFILES = {
             "variants": [("INCY/3.8.10/windows 10 Dalvik/21.0.12+8-LTS", "10.0")],
             "models": ["Windows 10 amd64"],
         },
+        "Linux (*NIX)": {
+            "hwid": "incy", "device_os": "Linux",
+            "variants": [("INCY/3.9.0/linux Dalvik/21.0.12+8-LTS", v)
+                         for v in ("24.04", "23.10", "22.04", "rolling")],
+            "models": ["Linux amd64", "Ubuntu Linux amd64", "Fedora Linux amd64"],
+        },
+        "FreeBSD (*NIX)": {
+            "hwid": "incy", "device_os": "FreeBSD",
+            "variants": [("INCY/3.9.0/freebsd Dalvik/21.0.12+8-LTS", v)
+                         for v in ("14.1", "13.3", "14.0")],
+            "models": ["FreeBSD amd64", "FreeBSD x86_64"],
+        },
     },
 }
 
 CLIENT_CHOICES = ["— не маскировать —", "Happ", "INCY"]
 CLIENT_PLATFORMS = {
-    "Happ": ["Android", "AndroidTV", "iOS", "macOS", "Windows"],
-    "INCY": ["Android", "iOS", "Mac OS X", "Windows 11", "Windows 10"],
+    "Happ": ["Android", "AndroidTV", "iOS", "macOS", "Windows",
+             "Linux (*NIX)", "FreeBSD (*NIX)"],
+    "INCY": ["Android", "iOS", "Mac OS X", "Windows 11", "Windows 10",
+             "Linux (*NIX)", "FreeBSD (*NIX)"],
 }
 
 # What platforms/devices of the built-in list map to (app, platform).
 DEVICE_PLATFORM = {
     "iOS": ("Happ", "iOS"),
     "Android": ("Happ", "Android"),
+    "AndroidTV": ("Happ", "AndroidTV"),
     "macOS": ("Happ", "macOS"),
     "Windows": ("Happ", "Windows"),
-    "Linux": ("Happ", "Android"),
+    "Linux": ("Happ", "Linux (*NIX)"),
+    "FreeBSD": ("Happ", "FreeBSD (*NIX)"),
 }
 
 
@@ -2166,66 +2309,6 @@ def http_get(url, timeout=30, headers=None, impersonate="chrome", proxy=None):
     return plain_requests.get(url, headers=headers or {}, timeout=timeout, proxies=proxies)
 
 
-def build_proxy_url(sub_url, ident, fmt):
-    q = urllib.parse.quote
-    d = ident["dev"]
-    parts = ["ua=happ", f"hwid={q(ident['hwid'], safe='')}"]
-    parts += [f"os={q(d['os'], safe='')}", f"ver={q(d['ver'], safe='')}", f"model={q(d['model'], safe='')}"]
-    if ident["locale"]:
-        parts.append(f"locale={q(ident['locale'], safe='')}")
-    parts.append(fmt)
-    return f"https://happy-decoder.cc/p/{','.join(parts)}/{q(sub_url, safe='')}"
-
-
-def build_proxy_query_url(sub_url, ident):
-    q = urllib.parse.quote
-    d = ident["dev"]
-    params = {
-        "u": sub_url,
-        "ua": "happ",
-        "hwid": ident["hwid"],
-        "os": d["os"],
-        "ver": d["ver"],
-        "model": d["model"]
-    }
-    if ident["locale"]:
-        params["locale"] = ident["locale"]
-    return "https://happy-decoder.cc/p/?" + urllib.parse.urlencode(params)
-
-
-def fetch_via_public_proxy(sub_url, ident, log_fn, proxy=None, anon=False):
-    variants = [
-        (build_proxy_url(sub_url, ident, "json"), "/p/ → Xray JSON"),
-        (build_proxy_url(sub_url, ident, "txt"), "/p/ → txt"),
-        (build_proxy_query_url(sub_url, ident), "/p/ → as-is"),
-    ]
-    last = None
-    for api_url, label in variants:
-        for attempt in (1, 2):
-            try:
-                if anon:
-                    time.sleep(random.uniform(0.4, 1.8))
-                imp = ident["impersonate"] if anon else "chrome"
-                log_fn(f"🛰 Канал A ({label}), попытка {attempt}...")
-                resp = http_get(api_url, timeout=45, impersonate=imp, proxy=proxy)
-                if resp.status_code == 200 and (resp.text or "").strip():
-                    links = parse_subscription_text(resp.text)
-                    if links:
-                        log_fn(f"✅ Канал A сработал: {len(links)} уникальных серверов")
-                        return links
-                    last = Exception("пустой ответ прокси")
-                else:
-                    last = Exception(f"HTTP {resp.status_code}")
-                log_fn(f"⚠️ {last}")
-            except Exception as e:
-                last = e
-                log_fn(f"⚠️ {str(e)[:70]}")
-                if proxy:
-                    raise
-                time.sleep(2)
-    raise last or Exception("Канал A недоступен")
-
-
 def fetch_direct(sub_url, ident, log_fn, proxy=None, anon=False):
     bad = (401, 403, 404, 429, 500, 502, 503, 504)
     dev = ident["dev"]
@@ -2259,7 +2342,7 @@ def fetch_direct(sub_url, ident, log_fn, proxy=None, anon=False):
                 if anon:
                     time.sleep(random.uniform(0.4, 1.8))
                 short_ua = ua if len(ua) <= 34 else ua[:31] + "…"
-                log_fn(f"🌐 Канал B (UA={short_ua}, TLS={impersonate}), попытка {attempt}...")
+                log_fn(f"🌐 Прямое скачивание (UA={short_ua}, TLS={impersonate}), попытка {attempt}...")
                 resp = http_get(sub_url, timeout=30, headers=headers, impersonate=impersonate, proxy=proxy)
                 if resp.status_code in bad:
                     raise Exception(f"HTTP {resp.status_code}")
@@ -2270,7 +2353,7 @@ def fetch_direct(sub_url, ident, log_fn, proxy=None, anon=False):
                     raise SubscriptionBlocked(
                         blocked_msg, support=_hget(resp.headers, "support-url"))
                 if body.strip() and (parse_subscription_text(body) or extract_panel_subscription(body)):
-                    log_fn(f"✅ Канал B сработал: {len(body)} байт (UA={short_ua})")
+                    log_fn(f"✅ Подписка получена: {len(body)} байт (UA={short_ua})")
                     return body
                 last = Exception(f"HTTP {resp.status_code}: тело не похоже на подписку")
                 log_fn(f"⚠️ {last}")
@@ -2282,7 +2365,7 @@ def fetch_direct(sub_url, ident, log_fn, proxy=None, anon=False):
                 if proxy:
                     raise
                 time.sleep(1)
-    raise last or Exception("Канал B недоступен")
+    raise last or Exception("Не удалось скачать подписку")
 
 
 def check_tor_proxy(proxy_str):
@@ -3180,6 +3263,7 @@ class DecoderApp:
         self.manual_selected_links = []
         self.session_hwid = str(uuid.uuid4())
         self._session_hwids = {}
+        self._scroll_canvases = []
         self.sub_url = None
         self.router_sections = []
         self.section_vars = {}
@@ -3228,7 +3312,15 @@ class DecoderApp:
 
         hdr = ttk.Frame(root)
         hdr.pack(fill="x", padx=PAD, pady=(14, 6))
-        ttk.Label(hdr, text="🔓 Декодер подписок", style="Title.TLabel").pack(side="left")
+        self._header_logo = None
+        try:
+            self._header_logo = _load_header_logo(self.root)
+        except Exception:
+            self._header_logo = None
+        if self._header_logo is not None:
+            ttk.Label(hdr, image=self._header_logo,
+                      style="Title.TLabel").pack(side="left", padx=(0, 10))
+        ttk.Label(hdr, text="Декодер подписок", style="Title.TLabel").pack(side="left")
         ttk.Label(hdr, text="© Алексей Мармеладов, 2026 г.", style="Sub.TLabel").pack(side="right", padx=(0, 8))
         help_btn = ttk.Button(hdr, text="?", style="Soft.TButton", width=3, command=self.show_guide)
         help_btn.pack(side="right", padx=(0, 4))
@@ -3268,8 +3360,14 @@ class DecoderApp:
         self.nb.add(tab1, text="  ⚙️  Декодер  ")
         self.nb.add(tab2, text="  🔗  Ссылки и проверка  ")
         self.nb.add(tab3, text="  🌐  Роутер  ")
+        body1 = self.scroll_area(tab1)
+        body3 = self.scroll_area(tab3)
+        try:
+            self.root.bind_all("<MouseWheel>", self._route_mousewheel, add="+")
+        except Exception:
+            pass
 
-        c1 = self.card(tab1)
+        c1 = self.card(body1)
         row_link = ttk.Frame(c1, style="Card.TFrame")
         row_link.pack(fill="x", pady=ROW_GAP)
         ttk.Label(row_link, text="Ссылка:", style="Card.TLabel").pack(side="left")
@@ -3282,7 +3380,7 @@ class DecoderApp:
         b_paste.pack(side="left")
         tip(b_paste, "Вставить ссылку из буфера обмена.")
 
-        c2 = self.card(tab1)
+        c2 = self.card(body1)
         self.anon_var = tk.BooleanVar(value=True)
         cb_anon = ttk.Checkbutton(c2, text="👻 Анонимный режим (минимум следов для сервиса)",
                                   variable=self.anon_var, style="Anon.TCheckbutton",
@@ -3311,7 +3409,7 @@ class DecoderApp:
         self.anon_hint = ttk.Label(c2, style="Card.TLabel", foreground=MUTED, text="", wraplength=760)
         self.anon_hint.pack(anchor="w", pady=(2, 0))
 
-        c3 = self.card(tab1)
+        c3 = self.card(body1)
         ttk.Label(c3, text="Клиент подписки (маскировка как в NetShift 0.9.12)",
                   style="Head.TLabel").pack(anchor="w", pady=ROW_GAP)
         row_c = ttk.Frame(c3, style="Card.TFrame")
@@ -3324,7 +3422,7 @@ class DecoderApp:
         cb_client.bind("<<ComboboxSelected>>", lambda e: self.on_client_change())
         tip(cb_client, "Панели Remnawave отдают подписку только «своему» приложению.\n"
                        "Happ / INCY — точные User-Agent и HWID, как у реальных установок\n"
-                       "(Android, Android TV, iOS, macOS, Windows).\n"
+                       "(Android, Android TV, iOS, macOS, Windows, Linux/*NIX, FreeBSD).\n"
                        "«не маскировать» — старое поведение по списку устройств ниже.")
         ttk.Label(row_c, text="Платформа:", style="Card.TLabel").pack(side="left")
         self.client_platform_var = tk.StringVar(value="Android")
@@ -3365,7 +3463,7 @@ class DecoderApp:
         b_dh = ttk.Button(row2, text="🎲", style="Soft.TButton", width=3, command=self.random_hwid)
         b_dh.pack(side="left")
 
-        c4 = self.card(tab1)
+        c4 = self.card(body1)
         self.run_btn = ttk.Button(c4, text="▶  ПОЛУЧИТЬ ССЫЛКИ", command=self.start_fetch)
         self.run_btn.pack(side="left", padx=(0, 10))
         self.paste_btn = ttk.Button(c4, text="📥  Вставить JSON", style="Soft.TButton", command=self.paste_json)
@@ -3373,11 +3471,11 @@ class DecoderApp:
         self.reset_btn = ttk.Button(c4, text="🔄  Сброс", style="Soft.TButton", command=self.reset_all)
         self.reset_btn.pack(side="left")
         self.output = scrolledtext.ScrolledText(
-            tab1, font=("Consolas", 9), height=10, bg="white", fg=TEXT,
+            tab1, font=("Consolas", 9), height=8, bg="white", fg=TEXT,
             relief="flat", borderwidth=0, highlightthickness=1,
             highlightbackground=BORDER, insertbackground=TEXT
         )
-        self.output.pack(fill="both", expand=True, padx=PAD, pady=(10, 6))
+        self.output.pack(fill="x", padx=PAD, pady=(6, 6))
 
         t2a = self.card(tab2)
         self.check_btn = ttk.Button(t2a, text="⚡ Проверить доступность", style="Orange.TButton",
@@ -3443,7 +3541,7 @@ class DecoderApp:
         self.tree.tag_configure("pending", background="#ffffff", foreground="#5a6472")
         self.tree.bind("<Double-1>", self._on_tree_double_click)
 
-        c_r1 = self.card(tab3)
+        c_r1 = self.card(body3)
         ttk.Label(c_r1, text="Подключение к роутеру (OpenWrt: Podkop / NetShift, sing-box extended)",
                   style="Head.TLabel").pack(anchor="w", pady=ROW_GAP)
         row_r1 = ttk.Frame(c_r1, style="Card.TFrame")
@@ -3484,7 +3582,7 @@ class DecoderApp:
             ttk.Label(row_r3, text="⚠️ нет paramiko: pip install paramiko",
                       style="Card.TLabel", foreground=RED).pack(side="left")
 
-        c_r2 = self.card(tab3)
+        c_r2 = self.card(body3)
         ttk.Label(c_r2, text="Заливка ссылок в роутер", style="Head.TLabel").pack(anchor="w", pady=ROW_GAP)
         row_m = ttk.Frame(c_r2, style="Card.TFrame")
         row_m.pack(fill="x", pady=ROW_GAP)
@@ -3551,11 +3649,11 @@ class DecoderApp:
                                             command=self.upload_to_router, state="disabled")
         self.router_upload_btn.pack(anchor="w", pady=(4, 0))
         self.router_log = scrolledtext.ScrolledText(
-            tab3, font=("Consolas", 9), height=10, bg="white", fg=TEXT,
+            tab3, font=("Consolas", 9), height=8, bg="white", fg=TEXT,
             relief="flat", borderwidth=0, highlightthickness=1,
             highlightbackground=BORDER, insertbackground=TEXT
         )
-        self.router_log.pack(fill="both", expand=True, padx=PAD, pady=(10, 6))
+        self.router_log.pack(fill="x", padx=PAD, pady=(6, 6))
 
         self.load_or_create_profile()
         self.load_router_config_ui()
@@ -3576,18 +3674,57 @@ class DecoderApp:
         self.root.after(0, _b)
 
     def apply_geometry(self):
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
-        try:
-            scale = float(self.root.tk.call("tk", "scaling")) / 96.0
-        except Exception:
-            scale = 1.0
-        eff_w = int(sw / max(scale, 1.0))
-        eff_h = int(sh / max(scale, 1.0))
-        w = max(1280, min(1520, eff_w - 60))
-        h = max(860, min(1000, eff_h - 60))
-        self.root.geometry(f"{w}x{h}+{(sw - w)//2}+{(sh - h)//2}")
-        self.root.minsize(1180, 820)
+        # Geometry is in physical pixels, while tk scaling only enlarges fonts.
+        # Never divide the screen size by the scaling factor: at 4K/250% that
+        # produced a window far smaller than the enlarged widgets.
+        sw = max(800, self.root.winfo_screenwidth())
+        sh = max(600, self.root.winfo_screenheight())
+        w = min(sw - 40, max(1120, min(int(sw * 0.82), 1760)))
+        h = min(sh - 60, max(720, min(int(sh * 0.90), 1280)))
+        x = max(0, (sw - w) // 2)
+        y = max(0, (sh - h) // 2)
+        self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self.root.minsize(min(1040, w), min(680, h))
+
+    def scroll_area(self, parent):
+        """Vertical-only scrollable page so every button stays reachable at
+        high DPI / 250% scaling."""
+        outer = ttk.Frame(parent)
+        outer.pack(fill="both", expand=True)
+        canvas = tk.Canvas(outer, bg=BG, highlightthickness=0, bd=0)
+        vsb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = ttk.Frame(canvas)
+        window = canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner._scroll_canvas = canvas
+        self._scroll_canvases.append(canvas)
+
+        def _sync(_event=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.itemconfigure(window, width=max(1, canvas.winfo_width()))
+
+        inner.bind("<Configure>", _sync)
+        canvas.bind("<Configure>", _sync)
+        return inner
+
+    def _route_mousewheel(self, event):
+        # Text/list/tree keep their own wheel scrolling; everything else in a
+        # scrollable tab scrolls the page.
+        if isinstance(event.widget, (tk.Text, tk.Listbox, ttk.Treeview)):
+            return None
+        widget = event.widget
+        while widget is not None:
+            canvas = getattr(widget, "_scroll_canvas", None)
+            if canvas is not None:
+                try:
+                    canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+                except Exception:
+                    pass
+                return "break"
+            widget = getattr(widget, "master", None)
+        return None
 
     def card(self, parent):
         f = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
@@ -3612,6 +3749,23 @@ class DecoderApp:
             messagebox.showerror("Ошибка", "Буфер обмена недоступен.")
 
     def reset_all(self):
+        # Полный сброс: новая аппаратная личность, устройство, платформа и HWID.
+        self.session_hwid = str(uuid.uuid4())
+        self._session_hwids.clear()
+        app = random.choice(CLIENT_CHOICES[1:])
+        self.client_var.set(app)
+        platforms = CLIENT_PLATFORMS[app]
+        self.cb_platform.config(values=platforms, state="readonly")
+        self.client_platform_var.set(random.choice(platforms))
+        self.device_combo.config(state="readonly")
+        self.device_combo.set(random.choice(list(DEVICES.keys())))
+        self.manual_name_var.set(False)
+        self.rotate_ident_var.set(False)
+        self.anon_var.set(True)
+        self.hwid_mode_var.set(HWID_MODES[0])
+        self.hwid_entry_var.set(str(uuid.uuid4()))
+        self.random_name(silent=True)
+
         self.links_result = []
         self.rows = []
         self.iid2link = {}
@@ -3627,9 +3781,13 @@ class DecoderApp:
         self.copy_alive_btn.config(state="disabled")
         self.save_btn.config(state="disabled")
         self.router_upload_btn.config(state="disabled")
-        self.busy(False, "Сброшено. Готов к новой ссылке")
+        self.on_anon_toggle()
+        self.on_client_change()
+        self.busy(False, f"Сброшено. Новая личность: {self.client_platform_var.get()}")
         self.nb.select(0)
-        self.output.insert("end", "🔄 Вставьте новую ссылку (📋 Вставить) и нажмите «▶ ПОЛУЧИТЬ ССЫЛКИ».\n")
+        self.log("🎲 Сброс: сгенерирована новая аппаратная личность и HWID.")
+        self.log(f"👤 {self.identity_preview.cget('text')}")
+        self.log("🔄 Вставьте новую ссылку (📋 Вставить) и нажмите «▶ ПОЛУЧИТЬ ССЫЛКИ».\n")
 
     def on_source_change(self):
         src = self.upload_source_var.get()
@@ -4002,39 +4160,32 @@ class DecoderApp:
                      f"имя: {ident['name'] or 'не отправляется'}")
             self.log(f"🌐 URL подписки: {final_url}\n")
             links = []
+            blocked_error = None
+            self.busy(True, "Прямое скачивание с TLS-маскировкой...")
+            self.log("🔁 Скачиваю подписку напрямую...")
             try:
-                self.busy(True, "Канал A: серверный прокси happy-decoder...")
-                links = fetch_via_public_proxy(final_url, ident, self.log,
-                                               proxy=proxy, anon=self.anon_var.get())
+                body = fetch_direct(final_url, ident, self.log,
+                                    proxy=proxy, anon=self.anon_var.get())
+                links, resolved_url = resolve_subscription_body(
+                    body, final_url, ident, self.log,
+                    proxy=proxy, anon=self.anon_var.get())
+                if resolved_url != final_url:
+                    final_url = resolved_url
+                    self.sub_url = resolved_url
+                    self.log(f"🌐 Рабочий URL подписки: {resolved_url}")
+                    self.root.after(0, self.on_upload_mode_change)
+            except SubscriptionBlocked as e:
+                blocked_error = e
+                self.log(f"⚠️ {e}")
             except Exception as e:
-                self.log(f"⚠️  Канал A не удался: {str(e)[:80]}")
-            if not links:
-                self.busy(True, "Канал B: прямое скачивание с TLS-маскировкой...")
-                self.log("🔁 Пробую напрямую...")
-                blocked_error = None
-                try:
-                    body = fetch_direct(final_url, ident, self.log,
-                                        proxy=proxy, anon=self.anon_var.get())
-                    links, resolved_url = resolve_subscription_body(
-                        body, final_url, ident, self.log,
-                        proxy=proxy, anon=self.anon_var.get())
-                    if resolved_url != final_url:
-                        final_url = resolved_url
-                        self.sub_url = resolved_url
-                        self.log(f"🌐 Рабочий URL подписки: {resolved_url}")
-                        self.root.after(0, self.on_upload_mode_change)
-                except SubscriptionBlocked as e:
-                    blocked_error = e
-                    self.log(f"⚠️ {e}")
-                except Exception as e:
-                    self.log(f"⚠️  Канал B не удался: {str(e)[:80]}")
+                self.log(f"⚠️  Не удалось скачать подписку: {str(e)[:80]}")
             if not links:
                 if blocked_error:
                     self.log("\n" + str(blocked_error))
                     self.log("💡 Ссылка расшифрована, но панель не выдаёт конфиг без свободного слота HWID.")
                     self.busy(False, "Панель: лимит устройств (HWID)")
                 else:
-                    self.log("\n🧱 Оба канала отбиты сервером.")
+                    self.log("\n🧱 Сервер отбил запрос.")
                     self.log(f"💡 Откройте URL в браузере и используйте «📥 Вставить JSON»:\n👉 {final_url}")
                     self.busy(False, "Сервер отбил запрос — используйте «Вставить JSON»")
                 return
@@ -4074,7 +4225,7 @@ class DecoderApp:
         self.iid2link = {}
         self.manual_selected_links = []
         self.output.delete("1.0", "end")
-        self.log("📥 Канал C: разбор данных из буфера обмена...")
+        self.log("📥 Разбор данных из буфера обмена...")
         links = parse_subscription_text(raw)
         if not links:
             self.log("❌ В буфере нет JSON/base64/списка ссылок.")
@@ -4574,40 +4725,70 @@ class DecoderApp:
     def show_about(self):
         win = tk.Toplevel(self.root)
         win.title("О программе")
-        win.geometry("560x420")
-        win.resizable(False, False)
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        w = min(700, max(480, sw - 120))
+        h = min(660, max(420, sh - 160))
+        win.geometry(f"{w}x{h}+{max(0, (sw - w)//2)}+{max(0, (sh - h)//2)}")
+        win.resizable(True, True)
         win.transient(self.root)
         win.grab_set()
-        f = ttk.Frame(win, padding=20)
+        f = ttk.Frame(win, padding=18)
         f.pack(fill="both", expand=True)
-        ttk.Label(f, text="🔓 Декодер подписок",
-                  font=("Segoe UI", 16, "bold")).pack(anchor="w", pady=(0, 6))
+        head = ttk.Frame(f)
+        head.pack(fill="x")
+        logo = None
+        try:
+            logo = _load_header_logo(self.root, 40)
+        except Exception:
+            logo = None
+        if logo is not None:
+            win._about_logo = logo
+            ttk.Label(head, image=logo).pack(side="left", padx=(0, 14))
+        ttk.Label(head, text="Декодер подписок",
+                  font=("Segoe UI", 16, "bold")).pack(side="left", anchor="w")
         ttk.Label(f, text=f"© Алексей Мармеладов, 2026 г.   ·   v{APP_VERSION}",
-                  font=("Segoe UI", 10, "italic"), foreground="#7a869a").pack(anchor="w")
-        ttk.Separator(f).pack(fill="x", pady=12)
+                  font=("Segoe UI", 10, "italic"), foreground="#7a869a").pack(anchor="w", pady=(4, 0))
+        ttk.Separator(f).pack(fill="x", pady=10)
         desc = (
             "Программа для анонимного получения, проверки и экспорта VPN-подписок.\n\n"
             "🔑 Основные возможности:\n"
             "  • Дешифровка ссылок happ://crypt…crypt5 (RSA-4096) и incy://crypt1 (AES-256-GCM)\n"
+            "  • Полностью автономная работа: без внешних сервисов, дешифровка локальная\n"
             "  • Автоматический разбор страниц подписок Remnawave/GEKON (data-panel)\n"
             "  • Протоколы: VLESS, VMess, Trojan, Shadowsocks, Hysteria2, TUIC,\n"
             "    AnyTLS, ShadowTLS, NaïveProxy, Socks4/4a/5\n"
-            "  • Маскировка клиента как Happ / INCY (UA, X-HWID, X-Device-*)\n"
+            "  • Маскировка клиента как Happ / INCY (UA, X-HWID, X-Device-*):\n"
+            "    Android, Android TV, iOS, macOS, Windows, Linux (*NIX), FreeBSD (*NIX)\n"
+            "  • «Сброс» создаёт новую аппаратную личность, модель, платформу и HWID\n"
             "  • Разбор ответов панелей: Xray JSON, sing-box JSON, Clash YAML, Base64\n"
             "  • Проверка доступности серверов (TCP/TLS/QUIC)\n"
             "  • Экспорт в sing-box 1.12+/1.14 и Clash (Mihomo), QR-коды\n"
             "  • Заливка на OpenWrt: Podkop 0.7.24, NetShift 0.9.12\n"
-            "  • NetShift: режим «подписка» с HWID-подменой и failover_direct\n\n"
+            "  • NetShift: режим «подписка» с HWID-подменой и failover_direct\n"
+            "  • Адаптивный интерфейс для 4K и масштабирования до 250%\n\n"
             "📚 Подробная инструкция: Справка → «Как пользоваться»"
         )
-        ttk.Label(f, text=desc, font=("Segoe UI", 10),
-                  justify="left", wraplength=520).pack(anchor="w")
-        ttk.Button(f, text="Закрыть", command=win.destroy).pack(pady=(16, 0))
+        box = ttk.Frame(f)
+        box.pack(fill="both", expand=True)
+        txt = tk.Text(box, wrap="word", font=("Segoe UI", 10), bg=CARD, fg=TEXT,
+                      relief="flat", borderwidth=0, highlightthickness=0,
+                      padx=4, pady=2, cursor="arrow")
+        vsb = ttk.Scrollbar(box, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=vsb.set)
+        vsb.pack(side="right", fill="y")
+        txt.pack(side="left", fill="both", expand=True)
+        txt.insert("1.0", desc)
+        txt.configure(state="disabled")
+        ttk.Button(f, text="Закрыть", command=win.destroy).pack(pady=(12, 0))
 
     def show_guide(self):
         win = tk.Toplevel(self.root)
         win.title("📖 Как пользоваться программой")
-        win.geometry("820x680")
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        w = min(900, max(560, sw - 120))
+        h = min(780, max(460, sh - 140))
+        win.geometry(f"{w}x{h}+{max(0, (sw - w)//2)}+{max(0, (sh - h)//2)}")
+        win.resizable(True, True)
         win.transient(self.root)
         win.grab_set()
         container = ttk.Frame(win)
@@ -4615,11 +4796,19 @@ class DecoderApp:
         canvas = tk.Canvas(container, bg="white", highlightthickness=0)
         vsb = ttk.Scrollbar(container, orient="vertical", command=canvas.yview)
         inner = ttk.Frame(canvas)
-        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
-        canvas.create_window((0, 0), window=inner, anchor="nw")
+        win._guide_window = canvas.create_window((0, 0), window=inner, anchor="nw")
+
+        def _sync(_event=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.itemconfigure(win._guide_window, width=max(1, canvas.winfo_width()))
+
+        inner.bind("<Configure>", _sync)
+        canvas.bind("<Configure>", _sync)
         canvas.configure(yscrollcommand=vsb.set)
         vsb.pack(side="right", fill="y")
         canvas.pack(side="left", fill="both", expand=True)
+
+        wrap = max(420, w - 150)
 
         def h(text):
             ttk.Label(inner, text=text, font=("Segoe UI", 13, "bold"),
@@ -4627,7 +4816,7 @@ class DecoderApp:
 
         def p(text):
             ttk.Label(inner, text=text, font=("Segoe UI", 10),
-                      justify="left", wraplength=780).pack(anchor="w", pady=2)
+                      justify="left", wraplength=wrap).pack(anchor="w", pady=2)
 
         h("🔓 Декодер подписок — краткое руководство")
         p("Программа предназначена для безопасного получения и работы с VPN-подписками. "
@@ -4639,14 +4828,17 @@ class DecoderApp:
         p("2. Включите «Анонимный режим», если не хотите привязываться к HWID (рекомендуется).")
         p("3. «Клиент подписки»: Happ или INCY — программа отправляет точные User-Agent и "
           "X-HWID / X-Device-OS / X-Ver-OS / X-Device-Model, как реальное приложение "
-          "(так же делает NetShift 0.9.12). «не маскировать» — старое поведение по списку устройств.")
+          "(так же делает NetShift 0.9.12). Доступны Android, Android TV, iOS, macOS, "
+          "Windows, Linux (*NIX) и FreeBSD (*NIX). «не маскировать» — старое поведение "
+          "по списку устройств ниже.")
         p("4. При необходимости задайте собственный HWID или сгенерируйте случайный кнопкой 🎲.")
         p("5. Нажмите «▶ ПОЛУЧИТЬ ССЫЛКИ». Программа расшифрует подписку и выведет список серверов. "
           "Если панель отдаёт разный ответ на разные клиенты, она автоматически переберёт "
           "User-Agent'ы (Happ, v2rayN, Hiddify, Clash.Meta, v2rayNG).")
         p("6. Кнопка «📋 Вставить JSON» разбирает буфер обмена (Xray JSON / sing-box JSON / "
           "Clash YAML / Base64 / список ссылок).")
-        p("7. Кнопка «🔄 Сброс» полностью очищает состояние — удобно для новой подписки.")
+        p("7. Кнопка «🔄 Сброс» полностью очищает состояние и создаёт новую аппаратную личность: "
+          "другое устройство, платформу, модель, User-Agent и HWID.")
         p("⚠️ Если панель отвечает «HWID Required» или «Device Limit», конфиг не выдаётся: "
           "включите маскировку клиента Happ/INCY или освободите слот устройства в личном "
           "кабинете панели (у некоторых провайдеров лимит — 1 устройство).")
@@ -4682,8 +4874,9 @@ class DecoderApp:
         p("• Наведите курсор на любой элемент — появится всплывающая подсказка.")
         p("• Настройки (роутер, HWID, геометрия окна) сохраняются в %APPDATA%\\HappDecoder "
           "и переживают перезапуск и любую сборку (.exe, onefile).")
-        p("• Для Windows 10/11 программа автоматически учитывает масштабирование 125%/150%, "
-          "чтобы интерфейс не был размытым или обрезанным.")
+        p("• Для Windows 10/11 программа учитывает масштабирование 125–250% и экраны 4K: "
+          "интерфейс остаётся чётким, а вкладки прокручиваются, поэтому все кнопки доступны.")
+        p("• Оригинальная иконка отображается в шапке окна рядом с названием.")
         ttk.Separator(inner).pack(fill="x", pady=16)
         ttk.Button(inner, text="Закрыть", command=win.destroy).pack(pady=(0, 10))
 
@@ -4699,18 +4892,49 @@ def _find_icon_file():
         candidates.append(os.path.join(os.path.dirname(sys.executable), "icon.ico"))
     except Exception:
         pass
+    try:
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(os.path.join(meipass, "icon.ico"))
+    except Exception:
+        pass
     for c in candidates:
         if os.path.exists(c):
             return c
     return None
 
 
+def _load_header_logo(root, target=26):
+    """Original icon rendered next to the title (DPI-aware size)."""
+    if not HAS_PIL or PILImage is None or ImageTk is None:
+        return None
+    path = _find_icon_file()
+    if not path:
+        return None
+    try:
+        img = PILImage.open(path).convert("RGBA")
+        try:
+            scale = float(root.tk.call("tk", "scaling")) / (96.0 / 72.0)
+        except Exception:
+            scale = 1.0
+        px = max(24, int(round(target * max(1.0, scale))))
+        img = img.resize((px, px), PILImage.LANCZOS)
+        return ImageTk.PhotoImage(img, master=root)
+    except Exception:
+        return None
+
+
 if __name__ == "__main__":
     import ctypes as _ctypes
     try:
-        _ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        # Per-monitor DPI awareness (v2) keeps the UI sharp at 125-250%.
+        if _ctypes.windll.shcore.SetProcessDpiAwareness(2) != 0:
+            _ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except Exception:
-        pass
+        try:
+            _ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
     if getattr(sys, "frozen", False) or "compiled" in globals():
         try:
             _ctypes.windll.kernel32.FreeConsole()
@@ -4718,6 +4942,12 @@ if __name__ == "__main__":
             pass
     root = tk.Tk()
     root.withdraw()
+    try:
+        dpi = int(_ctypes.windll.user32.GetDpiForSystem())
+        if dpi > 0:
+            root.tk.call("tk", "scaling", dpi / 72.0)
+    except Exception:
+        pass
     _icon_kept = None
     try:
         ico = _find_icon_file()
