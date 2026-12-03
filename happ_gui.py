@@ -3475,7 +3475,8 @@ class DecoderApp:
             relief="flat", borderwidth=0, highlightthickness=1,
             highlightbackground=BORDER, insertbackground=TEXT
         )
-        self.output.pack(fill="x", padx=PAD, pady=(6, 6))
+        self.output.pack(side="bottom", fill="x", padx=PAD, pady=(6, 6))
+        body1._scroll_outer.pack(fill="both", expand=True)
 
         t2a = self.card(tab2)
         self.check_btn = ttk.Button(t2a, text="⚡ Проверить доступность", style="Orange.TButton",
@@ -3653,7 +3654,8 @@ class DecoderApp:
             relief="flat", borderwidth=0, highlightthickness=1,
             highlightbackground=BORDER, insertbackground=TEXT
         )
-        self.router_log.pack(fill="x", padx=PAD, pady=(6, 6))
+        self.router_log.pack(side="bottom", fill="x", padx=PAD, pady=(6, 6))
+        body3._scroll_outer.pack(fill="both", expand=True)
 
         self.load_or_create_profile()
         self.load_router_config_ui()
@@ -3690,7 +3692,6 @@ class DecoderApp:
         """Vertical-only scrollable page so every button stays reachable at
         high DPI / 250% scaling."""
         outer = ttk.Frame(parent)
-        outer.pack(fill="both", expand=True)
         canvas = tk.Canvas(outer, bg=BG, highlightthickness=0, bd=0)
         vsb = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview)
         canvas.configure(yscrollcommand=vsb.set)
@@ -3699,6 +3700,7 @@ class DecoderApp:
         inner = ttk.Frame(canvas)
         window = canvas.create_window((0, 0), window=inner, anchor="nw")
         inner._scroll_canvas = canvas
+        inner._scroll_outer = outer
         self._scroll_canvases.append(canvas)
 
         def _sync(_event=None):
