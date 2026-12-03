@@ -62,7 +62,7 @@
 Нужен Python 3.10+ (проверено на 3.14).
 
 ```bash
-git clone https://github.com/<ваш-логин>/HappDecoder.git
+git clone https://github.com/AMarmeladov/HappDecoder.git
 cd HappDecoder
 pip install -r requirements.txt
 python happ_gui.py
