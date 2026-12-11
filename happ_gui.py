@@ -70,7 +70,7 @@ except ImportError:
 
 
 APP_NAME = "HappDecoder"
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 
 def app_dir():
@@ -2024,9 +2024,10 @@ def _links_from_structured(text):
 class SubscriptionBlocked(Exception):
     """Панель вернула не конфиг, а заглушку про HWID/лимит устройств."""
 
-    def __init__(self, message, support=None):
+    def __init__(self, message, support=None, kind="hwid"):
         super().__init__(message)
         self.support = support
+        self.kind = kind
 
 
 def _hget(headers, name):
@@ -2042,14 +2043,46 @@ def _hget(headers, name):
     return None
 
 
+LIMIT_MARKERS = (
+    "device limit", "device-limit", "devices limit", "device_limit",
+    "max devices", "max-devices", "too many devices",
+    "превышен лимит", "лимит устройств", "достигнут лимит устройств",
+)
+HWID_MARKERS = (
+    "hwid required", "hwid-required", "hwid_required",
+    "требуется hwid", "hwid не указан", "hwid отсутствует",
+)
+
+
+def _body_hint_texts(body):
+    """Текст тела в видах, где реально встречаются маркеры панели."""
+    raw = body or ""
+    texts = [raw.lower()]
+    try:
+        texts.append(urllib.parse.unquote(raw).lower())
+    except Exception:
+        pass
+    for decoded in _b64_text_candidates(raw):
+        texts.append(decoded.lower())
+        try:
+            texts.append(urllib.parse.unquote(decoded).lower())
+        except Exception:
+            pass
+    return texts
+
+
 def _is_placeholder_link(link):
     """Remnawave отдаёт vless://000…@0.0.0.0:1 с подписью HWID Required/Device Limit."""
     low = (link or "").lower()
     if not low:
         return False
+    try:
+        decoded = urllib.parse.unquote(low)
+    except Exception:
+        decoded = low
     if "hwid%20required" in low or "device%20limit" in low:
         return True
-    if "hwid required" in low or "device limit" in low:
+    if any(marker in decoded for marker in LIMIT_MARKERS + HWID_MARKERS):
         return True
     if "00000000-0000-0000-0000-000000000000" in low:
         return True
@@ -2059,25 +2092,43 @@ def _is_placeholder_link(link):
     return False
 
 
-def subscription_block_message(body, headers):
-    low = (body or "").lower()
-    limit = ("device limit" in low or "device%20limit" in low
-             or (_hget(headers, "x-device-limit-exceeded") or "").lower() == "true")
-    hwid_required = ("hwid required" in low or "hwid%20required" in low
-                     or (_hget(headers, "x-hwid-not-supported") or "").lower() == "true")
+def _header_true(headers, name):
+    return (_hget(headers, name) or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def subscription_block_info(body, headers):
+    """Возвращает {'kind': 'limit'|'hwid', 'message': ...} для заглушек панели."""
+    texts = _body_hint_texts(body)
+    limit = any(marker in text for text in texts for marker in LIMIT_MARKERS)
+    hwid_required = any(marker in text for text in texts for marker in HWID_MARKERS)
+    limited_header = (_header_true(headers, "x-device-limit-exceeded")
+                      or _header_true(headers, "x-hwid-max-devices-reached"))
+    # x-hwid-limit у Remnawave означает включённый учёт HWID, поэтому
+    # считаем его блокировкой только вместе с заглушкой в теле.
+    if limited_header or (limit and _header_true(headers, "x-hwid-limit")):
+        limit = True
+    if (_header_true(headers, "x-hwid-not-supported")
+            or (_hget(headers, "x-hwid-active") or "").strip().lower() == "false"):
+        hwid_required = True
     if not (limit or hwid_required):
         return None
     support = _hget(headers, "support-url") or _hget(headers, "announce-url")
     if limit:
         msg = ("🔒 Панель сообщает, что лимит устройств (HWID) исчерпан. "
-               "Освободите слот в боте/кабинете панели или укажите HWID уже "
-               "зарегистрированного устройства и повторите.")
+               "Подписка при этом может быть активна — освободите слот в "
+               "боте/кабинете панели или укажите HWID уже зарегистрированного "
+               "устройства и повторите.")
     else:
         msg = ("🔒 Панель требует HWID. Включите маскировку клиента Happ/INCY "
                "или укажите зарегистрированный HWID в настройках.")
     if support:
         msg += f"\n   Поддержка панели: {support}"
-    return msg
+    return {"kind": "limit" if limit else "hwid", "message": msg}
+
+
+def subscription_block_message(body, headers):
+    info = subscription_block_info(body, headers)
+    return info["message"] if info else None
 
 
 def extract_panel_subscription(text):
@@ -2148,6 +2199,9 @@ def resolve_subscription_body(body, sub_url, ident, log_fn, proxy=None, anon=Fal
         return links, sub_url
     panel = extract_panel_subscription(body)
     if not panel:
+        block_info = subscription_block_info(body, {})
+        if block_info:
+            raise SubscriptionBlocked(block_info["message"], kind=block_info["kind"])
         return [], sub_url
     user = panel.get("user") or {}
     if user:
@@ -2169,6 +2223,9 @@ def resolve_subscription_body(body, sub_url, ident, log_fn, proxy=None, anon=Fal
         if resolved not in candidates:
             candidates.append(resolved)
     if not candidates:
+        block_info = subscription_block_info(body, {})
+        if block_info:
+            raise SubscriptionBlocked(block_info["message"], kind=block_info["kind"])
         raise SubscriptionBlocked("🔒 Страница подписки не содержит рабочей ссылки (только заглушки).")
 
     blocked = None
@@ -2186,10 +2243,13 @@ def resolve_subscription_body(body, sub_url, ident, log_fn, proxy=None, anon=Fal
         if inner_links:
             return inner_links, candidate
         if blocked is None:
-            blocked = SubscriptionBlocked(
-                subscription_block_message(inner_body, {}) or
-                "🔒 Панель не отдала список серверов (возможно, нужен HWID)."
-            )
+            block_info = subscription_block_info(inner_body, {})
+            if block_info:
+                blocked = SubscriptionBlocked(
+                    block_info["message"], kind=block_info["kind"])
+            else:
+                blocked = SubscriptionBlocked(
+                    "🔒 Панель не отдала список серверов (возможно, нужен HWID).")
     if blocked:
         raise blocked
     raise SubscriptionBlocked("🔒 Панель не отдала список серверов.")
@@ -2335,6 +2395,8 @@ def fetch_direct(sub_url, ident, log_fn, proxy=None, anon=False):
     else:
         strategies.append((BROWSER_UA, "chrome"))
     last = None
+    fallback_body = None
+    fallback_ua = None
     for ua, impersonate in strategies:
         headers = dict(BROWSER_HEADERS) if ua == BROWSER_UA else build_subscription_headers(ident, ua=ua)
         for attempt in (1, 2):
@@ -2347,14 +2409,34 @@ def fetch_direct(sub_url, ident, log_fn, proxy=None, anon=False):
                 if resp.status_code in bad:
                     raise Exception(f"HTTP {resp.status_code}")
                 body = resp.text or ""
-                blocked_msg = subscription_block_message(body, resp.headers)
-                if blocked_msg:
-                    log_fn(f"⚠️ {blocked_msg.splitlines()[0]}")
+                block_info = subscription_block_info(body, resp.headers)
+                if block_info:
+                    log_fn(f"⚠️ {block_info['message'].splitlines()[0]}")
                     raise SubscriptionBlocked(
-                        blocked_msg, support=_hget(resp.headers, "support-url"))
-                if body.strip() and (parse_subscription_text(body) or extract_panel_subscription(body)):
+                        block_info["message"],
+                        support=_hget(resp.headers, "support-url"),
+                        kind=block_info["kind"])
+                if parse_subscription_text(body):
                     log_fn(f"✅ Подписка получена: {len(body)} байт (UA={short_ua})")
                     return body
+                panel = extract_panel_subscription(body)
+                if panel:
+                    panel_links = panel.get("links") or []
+                    urls = [u for u in (panel.get("urls") or []) if u]
+                    base_url = sub_url.rstrip("/")
+                    useful = bool(panel_links) or any(
+                        u.rstrip("/") != base_url for u in urls)
+                    if useful:
+                        log_fn(f"✅ Страница подписки получена: {len(body)} байт (UA={short_ua})")
+                        return body
+                    # SPA без ссылок: браузерный UA часто получает пустую
+                    # страницу, а Happ/INCY с X-HWID — реальную подписку.
+                    if fallback_body is None:
+                        fallback_body = body
+                        fallback_ua = short_ua
+                    last = Exception("страница подписки без ссылок — пробую клиентский User-Agent")
+                    log_fn(f"⚠️ {last}")
+                    break
                 last = Exception(f"HTTP {resp.status_code}: тело не похоже на подписку")
                 log_fn(f"⚠️ {last}")
             except SubscriptionBlocked:
@@ -2365,6 +2447,9 @@ def fetch_direct(sub_url, ident, log_fn, proxy=None, anon=False):
                 if proxy:
                     raise
                 time.sleep(1)
+    if fallback_body is not None:
+        log_fn(f"✅ Страница подписки получена: {len(fallback_body)} байт (UA={fallback_ua})")
+        return fallback_body
     raise last or Exception("Не удалось скачать подписку")
 
 
@@ -3389,7 +3474,9 @@ class DecoderApp:
         row_h = ttk.Frame(c2, style="Card.TFrame")
         row_h.pack(fill="x", pady=ROW_GAP)
         ttk.Label(row_h, text="HWID:", style="Card.TLabel").pack(side="left")
-        self.hwid_mode_var = tk.StringVar(value=HWID_MODES[0])
+        # Стабильный HWID на запуск: панели Remnawave считают каждый новый
+        # X-HWID отдельным устройством и быстро упираются в лимит слотов.
+        self.hwid_mode_var = tk.StringVar(value=HWID_MODES[1])
         cb_hw = ttk.Combobox(row_h, textvariable=self.hwid_mode_var, values=HWID_MODES, state="readonly")
         cb_hw.pack(side="left", fill="x", expand=True, padx=(8, 12))
         self.rotate_ident_var = tk.BooleanVar(value=False)
@@ -3770,7 +3857,7 @@ class DecoderApp:
         self.manual_name_var.set(False)
         self.rotate_ident_var.set(False)
         self.anon_var.set(True)
-        self.hwid_mode_var.set(HWID_MODES[0])
+        self.hwid_mode_var.set(HWID_MODES[1])
         self.hwid_entry_var.set(str(uuid.uuid4()))
         self.random_name(silent=True)
 
@@ -4190,8 +4277,18 @@ class DecoderApp:
             if not links:
                 if blocked_error:
                     self.log("\n" + str(blocked_error))
-                    self.log("💡 Ссылка расшифрована, но панель не выдаёт конфиг без свободного слота HWID.")
-                    self.busy(False, "Панель: лимит устройств (HWID)")
+                    if getattr(blocked_error, "kind", "hwid") == "limit":
+                        self.log("💡 Ссылка расшифрована, но панель не выдаёт конфиг: "
+                                 "заняты все слоты устройств. Освободите слот в боте/кабинете "
+                                 "панели и повторите. Если выбран режим «новый на каждый "
+                                 "запрос», каждый запрос занимает новый слот — выберите "
+                                 "«новый на запуск».")
+                        self.busy(False, "Панель: лимит устройств (HWID)")
+                    else:
+                        self.log("💡 Ссылка расшифрована, но панель требует HWID. "
+                                 "Включите маскировку Happ/INCY или укажите HWID "
+                                 "зарегистрированного устройства.")
+                        self.busy(False, "Панель требует HWID")
                 else:
                     self.log("\n🧱 Сервер отбил запрос.")
                     self.log(f"💡 Откройте URL в браузере и используйте «📥 Вставить JSON»:\n👉 {final_url}")
