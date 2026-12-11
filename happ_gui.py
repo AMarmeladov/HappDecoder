@@ -70,7 +70,7 @@ except ImportError:
 
 
 APP_NAME = "HappDecoder"
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 
 
 def app_dir():
@@ -5009,8 +5009,8 @@ def _find_icon_file():
     return None
 
 
-def _load_header_logo(root, target=26):
-    """Original icon rendered next to the title (DPI-aware size)."""
+def _load_header_logo(root, target=32):
+    """Original icon rendered next to the title (DPI-aware, never cropped)."""
     if not HAS_PIL or PILImage is None or ImageTk is None:
         return None
     path = _find_icon_file()
@@ -5018,11 +5018,19 @@ def _load_header_logo(root, target=26):
         return None
     try:
         img = PILImage.open(path).convert("RGBA")
+        # Some .ico files are not square (e.g. 256x249). Pad to a square
+        # canvas first: resizing such an image directly would crop/distort
+        # the artwork inside the header label.
+        side = max(img.size)
+        if img.width != img.height:
+            square = PILImage.new("RGBA", (side, side), (0, 0, 0, 0))
+            square.paste(img, ((side - img.width) // 2, (side - img.height) // 2))
+            img = square
         try:
             scale = float(root.tk.call("tk", "scaling")) / (96.0 / 72.0)
         except Exception:
             scale = 1.0
-        px = max(24, int(round(target * max(1.0, scale))))
+        px = max(28, int(round(target * max(1.0, scale))))
         img = img.resize((px, px), PILImage.LANCZOS)
         return ImageTk.PhotoImage(img, master=root)
     except Exception:
