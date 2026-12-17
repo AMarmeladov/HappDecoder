@@ -15,6 +15,13 @@ import time
 import shutil
 import socket
 import ssl
+import queue
+import hashlib
+import platform
+import tarfile
+import zipfile
+import tempfile
+import subprocess
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import defaultdict
 
@@ -70,7 +77,7 @@ except ImportError:
 
 
 APP_NAME = "HappDecoder"
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 
 
 def app_dir():
@@ -123,7 +130,7 @@ def _fp(v):
     return v if v in UTLS_ALLOWED else "chrome"
 
 
-PARSE_STATS = {"raw": 0, "unique": 0}
+PARSE_STATS = {"raw": 0, "placeholders": 0, "removed": 0, "unique": 0}
 
 
 def pretty_name(s):
@@ -962,46 +969,180 @@ def _q(v, safe=""):
     return urllib.parse.quote(str(v), safe=safe) if v not in (None, "", False) else ""
 
 
+def _dq_norm_host(value):
+    return str(value or "").strip().strip("[]").lower().rstrip(".")
+
+
+def _dq_norm_alpn(value):
+    parts = [p.strip().lower() for p in re.split(r"[,\s]+", str(value or "")) if p.strip()]
+    return ",".join(sorted(set(parts)))
+
+
+def _dq_norm_bool(value):
+    return "1" if str(value or "").strip().lower() in ("1", "true", "yes", "on") else "0"
+
+
+def _dq_norm_hop_ports(value):
+    s = str(value or "").replace("+", " ").replace(",", " ")
+    toks = []
+    for tok in s.split():
+        tok = tok.strip().replace("-", ":")
+        if tok:
+            toks.append(tok)
+    return ",".join(sorted(set(toks)))
+
+
+def _dq_norm_duration(value):
+    s = str(value or "").strip().lower()
+    if not s:
+        return ""
+    m = re.fullmatch(r"(\d+)\s*([smh]?)", s)
+    if not m:
+        return s
+    n = int(m.group(1))
+    unit = m.group(2) or "s"
+    return str(n * {"s": 1, "m": 60, "h": 3600}[unit])
+
+
+def _dq_norm_transport(value):
+    t = str(value or "tcp").strip().lower()
+    if t in ("", "raw", "tcp"):
+        return "tcp"
+    if t in ("http", "h2"):
+        return "http"
+    if t in ("xhttp", "splithttp"):
+        return "xhttp"
+    if t in ("websocket",):
+        return "ws"
+    return t
+
+
 def link_dedup_key(link):
+    """Canonical server identity used for duplicate removal.
+
+    Two links are duplicates when they point to the same server with the same
+    credentials, transport and TLS parameters — regardless of display name,
+    query parameter order/encoding, ``sni`` vs ``peer``, legacy vs SIP002
+    Shadowsocks notation, VMess JSON defaults, gRPC serviceName vs path,
+    client-side uTLS fingerprint, packetEncoding, fragment/noises, etc.
+    """
     try:
-        u = urllib.parse.urlsplit(link)
-        scheme = u.scheme.lower()
-        if scheme == "hy2":
-            scheme = "hysteria2"
-        if scheme == "vmess":
+        info = parse_proxy_link(link)
+        addr = _dq_norm_host(info.get("addr"))
+        if not addr:
+            return "raw|" + (link or "").split("#", 1)[0]
+        proto = (info.get("proto") or "?").lower()
+        port = _port_first(info.get("port"))
+        sec = (info.get("security") or "none").strip().lower()
+        transport = _dq_norm_transport(info.get("type"))
+
+        creds = []
+        if proto in ("vless", "vmess", "tuic"):
+            creds.append(str(info.get("uuid") or "").strip().lower())
+        if proto in ("trojan", "anytls", "hysteria2", "hysteria", "shadowtls"):
+            creds.append(str(info.get("password") or ""))
+        if proto == "vmess":
+            creds.append(str(info.get("cipher") or "auto").strip().lower() or "auto")
             try:
-                v = json.loads(base64.b64decode(u.netloc).decode("utf-8", errors="ignore"))
-                return "|".join([
-                    "vmess", str(v.get("add", "")), str(v.get("port", "")),
-                    str(v.get("id", "")), str(v.get("net", "")),
-                    str(v.get("tls", "")), str(v.get("sni", "")),
-                    str(v.get("path", "")), str(v.get("host", "")),
-                    str(v.get("type", ""))
-                ])
+                creds.append(str(int(info.get("alter_id") or 0)))
             except Exception:
-                return link.split("#", 1)[0]
-        q = urllib.parse.parse_qs(u.query)
-        scheme = PROTO_ALIASES.get(scheme, scheme)
-        hp_host, hp_port = _hostport_from_netloc(u.netloc)
-        core = [scheme, hp_host.lower(), str(hp_port), (u.username or "")]
-        for k in ("type", "security", "sni", "pbk", "sid", "path", "host",
-                  "serviceName", "mode", "flow", "alpn", "fp", "insecure",
-                  "allowInsecure", "mport", "ports", "hop-interval", "hop_interval",
-                  "obfs", "obfs-password", "congestion_control", "udp_relay_mode"):
-            core.append(",".join(q.get(k, [])))
-        return "|".join(core)
+                creds.append(str(info.get("alter_id") or 0))
+        if proto == "tuic":
+            creds.append(str(info.get("password") or ""))
+            creds.append(str(info.get("congestion") or "bbr").strip().lower() or "bbr")
+            creds.append(str(info.get("udp_relay_mode") or "native").strip().lower() or "native")
+        if proto in ("hysteria2", "hysteria"):
+            obfs = str(info.get("obfs") or "").strip().lower()
+            creds.append(obfs)
+            if obfs:
+                creds.append(str(info.get("obfs_password") or ""))
+            creds.append(_dq_norm_hop_ports(info.get("ports")))
+        if proto == "ss":
+            creds.append(str(info.get("method") or "").strip().lower())
+            creds.append(str(info.get("password") or ""))
+            plugin = str(info.get("plugin") or "").strip().lower()
+            if plugin:
+                opts = sorted(x.strip() for x in str(info.get("plugin_args") or "").split(";") if x.strip())
+                creds.append(plugin + ";" + ";".join(opts))
+        if proto in ("socks5", "socks4", "socks4a", "socks"):
+            creds.append(str(info.get("username") or ""))
+            creds.append(str(info.get("password") or ""))
+        if proto == "naive":
+            creds.append(str(info.get("username") or ""))
+            creds.append(str(info.get("password") or ""))
+            creds.append(str(info.get("scheme") or ""))
+
+        tls_fields = []
+        tls_enabled = (sec in ("tls", "reality")
+                       or proto in ("trojan", "anytls", "shadowtls",
+                                    "hysteria2", "hysteria", "tuic", "naive"))
+        if tls_enabled:
+            sec_norm = "reality" if sec == "reality" else "tls"
+            sni = str(info.get("sni") or "").strip().lower().rstrip(".")
+            if not sni and transport in ("ws", "httpupgrade", "xhttp", "http"):
+                sni = _dq_norm_host(info.get("host"))
+                if "," in sni:
+                    sni = sni.split(",", 1)[0].strip()
+            if not sni:
+                sni = addr
+            # ALPN, uTLS-отпечаток и allowInsecure — клиентские предпочтения,
+            # а не идентичность сервера; в ключ дублей не входят.
+            tls_fields.extend([sec_norm, sni])
+            if sec_norm == "reality":
+                pbk = str(info.get("pbk") or "").strip().rstrip("=")
+                sid = str(info.get("sid") or "").strip().lower()
+                tls_fields.extend([pbk, sid])
+        else:
+            tls_fields.append("none")
+
+        tr_fields = [transport]
+        if transport == "grpc":
+            tr_fields.append(str(info.get("service") or info.get("path") or "").strip())
+        elif transport in ("ws", "httpupgrade", "xhttp", "http"):
+            path = str(info.get("path") or "")
+            if path in ("", "/"):
+                path = "/"
+            hosts = sorted(h.strip().lower().rstrip(".")
+                           for h in str(info.get("host") or "").split(",") if h.strip())
+            tr_fields.extend([path, ",".join(hosts)])
+        if proto == "vless":
+            tr_fields.append(str(info.get("flow") or "").strip().lower())
+
+        return "|".join(["v3", proto, addr, str(port), *creds, *tls_fields, *tr_fields])
     except Exception:
-        return link.split("#", 1)[0]
+        return "raw|" + (link or "").split("#", 1)[0]
 
 
-def dedup_links(links):
-    seen, out = set(), []
+def dedup_links(links, stats=None):
+    """Drop duplicate server links, keeping the first occurrence.
+
+    ``stats`` (dict) receives the number of removed duplicates under
+    ``removed`` so callers can report how many entries were collapsed.
+    """
+    seen, out, removed = {}, [], 0
     for l in links:
         k = link_dedup_key(l)
-        if k not in seen:
-            seen.add(k)
-            out.append(l)
+        if k in seen:
+            removed += 1
+            # Из пары дублей оставляем более «разрешающий» вариант TLS,
+            # чтобы сервер с самоподписанным сертификатом не отвалился.
+            idx = seen[k]
+            try:
+                if _allow_insecure_link(l) and not _allow_insecure_link(out[idx]):
+                    out[idx] = l
+            except Exception:
+                pass
+            continue
+        seen[k] = len(out)
+        out.append(l)
+    if stats is not None:
+        stats["removed"] = stats.get("removed", 0) + removed
     return out
+
+
+def _allow_insecure_link(link):
+    info = parse_proxy_link(link)
+    return str(info.get("allow_insecure") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _sb_tls_params(ob):
@@ -1341,10 +1482,7 @@ def extract_links_from_json(data):
                     raw_links.append(link)
             except Exception:
                 continue
-    unique = dedup_links(raw_links)
-    PARSE_STATS["raw"] = len(raw_links)
-    PARSE_STATS["unique"] = len(unique)
-    return unique
+    return raw_links
 
 
 def _get_addr_port(settings, stream):
@@ -1672,7 +1810,7 @@ def parse_proxy_link(link):
         if not isinstance(port_raw, int) and not str(port_raw).isdigit():
             info["ports"] = str(port_raw)
         sni = (q.get("sni") or q.get("peer") or [None])[0]
-        security = (q.get("security") or ["none"])[0]
+        security = str((q.get("security") or ["none"])[0] or "none").strip().lower()
         info["fragment"] = (q.get("fragment") or [""])[0]
         info["noises"] = (q.get("noises") or [""])[0]
 
@@ -1691,7 +1829,7 @@ def parse_proxy_link(link):
                 addr = vmess.get("add", "") or addr
                 port = _port_first(vmess.get("port", 443))
                 sni = vmess.get("sni") or sni
-                security = vmess.get("tls", "none") or "none"
+                security = str(vmess.get("tls", "none") or "none").strip().lower()
                 if security not in ("tls", "reality"):
                     security = "none"
                 info["name"] = vmess.get("ps", "") or info["name"]
@@ -2012,10 +2150,10 @@ def _links_from_structured(text):
             if links:
                 return links
             if isinstance(data, dict) and isinstance(data.get("proxies"), list):
-                return dedup_links(extract_links_from_clash(data))
+                return extract_links_from_clash(data)
     if HAS_YAML and re.search(r"^proxies\s*:", s, re.M):
         try:
-            return dedup_links(extract_links_from_clash(yaml.safe_load(s)))
+            return extract_links_from_clash(yaml.safe_load(s))
         except Exception:
             pass
     return []
@@ -2166,29 +2304,42 @@ def extract_panel_subscription(text):
             links.append(item)
     return {
         "urls": urls,
-        "links": dedup_links(links),
+        "links": links,
         "user": response.get("user") or {},
     }
+
+
+def _finish_parse_stats(raw_links, placeholders=0, removed=0):
+    unique_n = max(0, len(raw_links) - placeholders - removed)
+    PARSE_STATS.update({
+        "raw": len(raw_links),
+        "placeholders": placeholders,
+        "removed": removed,
+        "unique": unique_n,
+    })
 
 
 def parse_subscription_text(text):
     text = (text or "").strip()
     if not text:
+        _finish_parse_stats([])
         return []
-    result = _links_from_structured(text)
-    if not result:
+    raw = _links_from_structured(text)
+    if not raw:
         for decoded in _b64_text_candidates(text):
-            result = _links_from_structured(decoded)
-            if not result and any(decoded.startswith(s) for s in SCHEMES):
-                result = [l.strip() for l in decoded.splitlines() if l.strip().startswith(SCHEMES)]
-            if result:
+            cand = _links_from_structured(decoded)
+            if not cand and any(decoded.startswith(s) for s in SCHEMES):
+                cand = [l.strip() for l in decoded.splitlines() if l.strip().startswith(SCHEMES)]
+            if cand:
+                raw = cand
                 break
-    if not result:
-        result = [l.strip() for l in text.splitlines() if l.strip().startswith(SCHEMES)]
-    result = [l for l in result if not _is_placeholder_link(l)]
-    unique = dedup_links(result)
-    PARSE_STATS["raw"] = len(result)
-    PARSE_STATS["unique"] = len(unique)
+    if not raw:
+        raw = [l.strip() for l in text.splitlines() if l.strip().startswith(SCHEMES)]
+    valid = [l for l in raw if not _is_placeholder_link(l)]
+    placeholders = len(raw) - len(valid)
+    st = {"removed": 0}
+    unique = dedup_links(valid, stats=st)
+    _finish_parse_stats(raw, placeholders, st["removed"])
     return unique
 
 
@@ -2208,8 +2359,14 @@ def resolve_subscription_body(body, sub_url, ident, log_fn, proxy=None, anon=Fal
         log_fn(f"🧩 Страница подписки: {user.get('username', '?')} · "
                f"осталось {user.get('daysLeft', '?')} дн. · трафик {user.get('trafficUsed', '?')}")
     if panel.get("links"):
-        log_fn(f"✅ На странице найдено готовых ссылок: {len(panel['links'])}")
-        return panel["links"], sub_url
+        raw_panel_links = panel["links"]
+        valid_panel = [l for l in raw_panel_links if not _is_placeholder_link(l)]
+        st = {"removed": 0}
+        unique_panel = dedup_links(valid_panel, stats=st)
+        _finish_parse_stats(raw_panel_links, len(raw_panel_links) - len(valid_panel), st["removed"])
+        extra = f" (дублей отброшено: {st['removed']})" if st["removed"] else ""
+        log_fn(f"✅ На странице найдено готовых ссылок: {len(unique_panel)}{extra}")
+        return unique_panel, sub_url
 
     candidates = []
     for raw_url in panel.get("urls") or []:
@@ -2255,110 +2412,487 @@ def resolve_subscription_body(body, sub_url, ident, log_fn, proxy=None, anon=Fal
     raise SubscriptionBlocked("🔒 Панель не отдала список серверов.")
 
 
-def _quic_initial_packet(version_bytes, total_size=1200):
-    dcid = os.urandom(8)
-    scid = os.urandom(8)
-    pn = b"\x00\x00\x00\x00"
-    fixed = 1 + 4 + 1 + 8 + 1 + 8 + 1 + 2 + 4
-    payload_len = max(0, total_size - fixed)
-    length = len(pn) + payload_len
-    lv = bytes([0x40 | ((length >> 8) & 0x3F), length & 0xFF])
-    hdr = (
-        bytes([0xC3]) + version_bytes +
-        bytes([len(dcid)]) + dcid +
-        bytes([len(scid)]) + scid +
-        b"\x00" + lv
-    )
-    return hdr + pn + os.urandom(payload_len)
+# --- Проверка доступности через реальный sing-box -------------------------
+# Проверять порт/сертификат недостаточно: TCP+TLS отвечает даже у сервера с
+# неверным UUID/REALITY-ключом, а провайдер может резать протокол. Поэтому
+# каждая ссылка проверяется ядром sing-box так же, как на роутере: поднимается
+# локальный mixed-прокси, через него выполняется реальный протокольный
+# хендшейк и HTTPS-запрос. «Жив» = туннель реально пропустил HTTP 204.
+SB_CORE_VERSION = "1.14.9"
+SB_CORE_MIN = (1, 12, 0)
+SB_CORE_ASSETS = {
+    ("win32", "amd64"): (
+        "sing-box-1.14.9-windows-amd64.zip",
+        "51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1",
+        "sing-box.exe",
+        "3b05bed4dcbfcaf2cea3de786486d8bcc0354582b104a31db67c3a7c27ff9b2c",
+    ),
+    ("win32", "arm64"): (
+        "sing-box-1.14.9-windows-arm64.zip",
+        "6b7e7f617d02b80d62ea6c8feac940cfa476fd6c3006d75365caa38014a07d2d",
+        "sing-box.exe", None,
+    ),
+    ("linux", "amd64"): (
+        "sing-box-1.14.9-linux-amd64.tar.gz",
+        "24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33",
+        "sing-box", None,
+    ),
+    ("linux", "arm64"): (
+        "sing-box-1.14.9-linux-arm64.tar.gz",
+        "4b5430e10694163a03abe0781213a4e1d9120394c21b65edcd6337d1b3a0d505",
+        "sing-box", None,
+    ),
+    ("darwin", "amd64"): (
+        "sing-box-1.14.9-darwin-amd64.tar.gz",
+        "fd04b6a862e146e63d0669d2f94d390e128023a6a0290f25a16f243457d1a4c6",
+        "sing-box", None,
+    ),
+    ("darwin", "arm64"): (
+        "sing-box-1.14.9-darwin-arm64.tar.gz",
+        "eabde74438348b7e4566515eb76a7b575578fd38578189ecbd98586e50c462b5",
+        "sing-box", None,
+    ),
+}
+SB_TEST_URLS = (
+    "https://www.gstatic.com/generate_204",
+    "https://cp.cloudflare.com/generate_204",
+)
+_SB_CORE_CACHE = {"checked": False, "path": None}
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+_SB_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
 
 
-def check_quic_alive(info, timeout=6):
-    host, port = info["addr"], info["port"]
-    if not host:
-        return ("dead", None, "нет адреса")
-    for ver in (b"\x1a\x2a\x3a\x4a", b"\x4a\x4a\x4a\x4a"):
-        s = None
-        try:
-            ip = socket.gethostbyname(host)
-            pkt = _quic_initial_packet(ver)
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.settimeout(timeout)
-            t0 = time.time()
-            s.sendto(pkt, (ip, port))
-            data, _ = s.recvfrom(2048)
-            if data:
-                return ("alive", int((time.time() - t0) * 1000), "QUIC ответил (Version Negotiation)")
-        except socket.timeout:
-            continue
-        except socket.gaierror:
-            return ("dead", None, "DNS не резолвится")
-        except OSError:
-            return ("dead", None, "UDP недоступен")
-        except Exception:
-            continue
-        finally:
+def _sb_exe_name():
+    return "sing-box.exe" if os.name == "nt" else "sing-box"
+
+
+def _sb_cache_path():
+    return os.path.join(config_dir(), "bin", _sb_exe_name())
+
+
+def _sb_platform_key():
+    sysname = platform.system().lower()
+    if sysname.startswith("win"):
+        plat = "win32"
+    elif sysname == "darwin":
+        plat = "darwin"
+    else:
+        plat = "linux"
+    mach = platform.machine().lower()
+    if mach in ("x86_64", "amd64", "x64"):
+        arch = "amd64"
+    elif mach in ("aarch64", "arm64"):
+        arch = "arm64"
+    else:
+        arch = mach
+    return plat, arch
+
+
+def _sb_core_version(path):
+    try:
+        if not path or not os.path.isfile(path):
+            return None
+        r = subprocess.run([path, "version"], capture_output=True, text=True,
+                           timeout=8, creationflags=_SB_CREATE_NO_WINDOW)
+        out = (r.stdout or "") + "\n" + (r.stderr or "")
+        m = re.search(r"sing-box version (\d+)\.(\d+)\.(\d+)", out)
+        if r.returncode == 0 and m:
+            return tuple(int(x) for x in m.groups())
+    except Exception:
+        pass
+    return None
+
+
+def _sb_core_usable(path):
+    ver = _sb_core_version(path)
+    return bool(ver and ver >= SB_CORE_MIN)
+
+
+def find_singbox_core():
+    """Find a usable sing-box >= 1.12 (env override, cached, PATH, near app)."""
+    if _SB_CORE_CACHE.get("checked"):
+        return _SB_CORE_CACHE.get("path")
+    candidates = []
+    for env_name in ("HAPP_SINGBOX_PATH", "SING_BOX_PATH"):
+        value = (os.environ.get(env_name) or "").strip().strip('"')
+        if value:
+            candidates.append(value)
+    candidates.append(_sb_cache_path())
+    found = shutil.which("sing-box")
+    if found:
+        candidates.append(found)
+    candidates.append(os.path.join(app_dir(), _sb_exe_name()))
+    try:
+        candidates.append(os.path.join(os.path.dirname(sys.executable), _sb_exe_name()))
+    except Exception:
+        pass
+    for cand in candidates:
+        if cand and os.path.isfile(cand) and _sb_core_usable(cand):
+            _SB_CORE_CACHE.update({"checked": True, "path": cand})
+            return cand
+    _SB_CORE_CACHE.update({"checked": True, "path": None})
+    return None
+
+
+def _download_singbox_core(log_fn=None):
+    key = _sb_platform_key()
+    asset = SB_CORE_ASSETS.get(key)
+    if not asset:
+        raise RuntimeError(f"нет сборки sing-box для {key[0]}/{key[1]}")
+    fname, archive_sha, member_name, exe_sha = asset
+    url = f"https://github.com/SagerNet/sing-box/releases/download/v{SB_CORE_VERSION}/{fname}"
+    cache = _sb_cache_path()
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    tmp_dl = cache + ".download"
+    tmp_exe = cache + ".tmp"
+    try:
+        if log_fn:
+            log_fn(f"⬇️ Скачиваю ядро sing-box {SB_CORE_VERSION} (один раз, ~{33 if os.name == 'nt' else 31} МБ)...")
+        h = hashlib.sha256()
+        with plain_requests.get(url, stream=True, timeout=60,
+                                headers={"User-Agent": f"HappDecoder/{APP_VERSION}"}) as resp:
+            resp.raise_for_status()
+            with open(tmp_dl, "wb") as f:
+                for chunk in resp.iter_content(256 * 1024):
+                    if chunk:
+                        f.write(chunk)
+                        h.update(chunk)
+        if h.hexdigest().lower() != archive_sha.lower():
+            raise RuntimeError("контрольная сумма архива sing-box не совпала")
+        data = None
+        if fname.endswith(".zip"):
+            with zipfile.ZipFile(tmp_dl) as zf:
+                members = [n for n in zf.namelist()
+                           if n.replace("\\", "/").rsplit("/", 1)[-1] == member_name]
+                if not members:
+                    raise RuntimeError("в архиве sing-box нет исполняемого файла")
+                data = zf.read(members[0])
+        else:
+            with tarfile.open(tmp_dl, "r:gz") as tf:
+                members = [m for m in tf.getmembers()
+                           if m.isfile() and m.name.replace("\\", "/").rsplit("/", 1)[-1] == member_name]
+                if not members:
+                    raise RuntimeError("в архиве sing-box нет исполняемого файла")
+                extracted = tf.extractfile(members[0])
+                data = extracted.read() if extracted else None
+        if not data:
+            raise RuntimeError("пустой исполняемый файл sing-box")
+        if exe_sha and hashlib.sha256(data).hexdigest().lower() != exe_sha.lower():
+            raise RuntimeError("контрольная сумма sing-box не совпала")
+        with open(tmp_exe, "wb") as f:
+            f.write(data)
+        os.replace(tmp_exe, cache)
+        if os.name != "nt":
             try:
-                if s:
-                    s.close()
+                os.chmod(cache, 0o755)
             except Exception:
                 pass
-    return ("unknown", None, "UDP молчит: фильтр провайдера или сервер недоступен")
+        _SB_CORE_CACHE.update({"checked": True, "path": cache})
+        return cache
+    finally:
+        for p in (tmp_dl, tmp_exe):
+            try:
+                if os.path.exists(p):
+                    os.remove(p)
+            except Exception:
+                pass
 
 
-def check_tcp_tls(info, timeout=6, force_tls=False):
-    host, port = info["addr"], _port_first(info.get("port"))
-    sni = info.get("sni") or host
-    use_tls = force_tls or info.get("security") in ("reality", "tls", "anytls", "shadowtls")
-    t0 = time.time()
+def ensure_singbox_core(log_fn=None):
+    """Return path to a working sing-box core, downloading pinned release once."""
+    core = find_singbox_core()
+    if core:
+        return core
     try:
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            if use_tls and sni:
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                with ctx.wrap_socket(sock, server_hostname=sni) as ssock:
-                    return ("alive", int((time.time() - t0) * 1000), f"TCP+TLS OK · {sni}")
-            return ("alive", int((time.time() - t0) * 1000), "TCP OK")
-    except socket.timeout:
-        return ("dead", None, "таймаут")
-    except socket.gaierror:
-        return ("dead", None, "DNS не резолвится")
-    except ssl.SSLError:
-        return ("unknown", None, "TLS отклонён (возможно shadowtls/обфускация)")
-    except OSError as e:
-        return ("dead", None, str(e)[:40])
+        return _download_singbox_core(log_fn)
+    except Exception as e:
+        if log_fn:
+            log_fn(f"⚠️ Не удалось получить ядро sing-box: {str(e)[:140]}")
+        _SB_CORE_CACHE.update({"checked": True, "path": None})
+        return None
 
 
-def check_tcp_basic(info, timeout=6, label="TCP"):
-    host, port = info["addr"], _port_first(info.get("port"))
-    t0 = time.time()
+def _sb_free_ports(n):
+    socks = []
     try:
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            return ("alive", int((time.time() - t0) * 1000), f"{label} OK")
-    except socket.timeout:
-        return ("dead", None, "таймаут")
-    except socket.gaierror:
-        return ("dead", None, "DNS не резолвится")
-    except OSError as e:
-        return ("dead", None, str(e)[:40])
+        for _ in range(n):
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.bind(("127.0.0.1", 0))
+            socks.append(s)
+        return [s.getsockname()[1] for s in socks]
+    finally:
+        for s in socks:
+            try:
+                s.close()
+            except Exception:
+                pass
 
 
-def check_link(link, timeout=6):
-    info = parse_proxy_link(link)
-    if not info["addr"]:
-        return ("dead", None, "нет адреса")
-    proto = info["proto"]
-    if proto in ("hysteria2", "hysteria", "tuic"):
-        return check_quic_alive(info, timeout)
-    if proto in ("trojan", "anytls", "shadowtls"):
-        return check_tcp_tls(info, timeout, force_tls=True)
-    if proto in ("vless", "vmess"):
-        return check_tcp_tls(info, timeout)
-    if proto == "ss":
-        return check_tcp_basic(info, timeout, "SS")
-    if proto in ("socks5", "socks4", "socks4a", "http", "https", "naive"):
-        return check_tcp_basic(info, timeout, proto.upper())
-    return check_tcp_basic(info, timeout, "TCP")
+def _short_http_error(exc):
+    text = str(exc)
+    low = text.lower()
+    if "timed out" in low or "timeout" in low:
+        return "таймаут через sing-box"
+    if "connection refused" in low or "10061" in low:
+        return "sing-box не принял соединение"
+    if "proxyerror" in low:
+        return "ошибка прокси sing-box"
+    if "eof" in low or "reset" in low or "closed" in low:
+        return "соединение сброшено"
+    if "ssl" in low or "certificate" in low:
+        return "ошибка TLS через туннель"
+    return "нет ответа через sing-box"
+
+
+def _probe_sb_port(port, timeout=6.0):
+    """Issue HTTPS generate_204 requests through one local mixed inbound."""
+    proxy = f"http://127.0.0.1:{port}"
+    q = queue.Queue()
+
+    def _attempt(url):
+        t0 = time.time()
+        sess = None
+        try:
+            sess = plain_requests.Session()
+            sess.trust_env = False
+            resp = sess.get(
+                url, proxies={"http": proxy, "https": proxy},
+                timeout=(3.5, max(2.0, timeout - 1.0)),
+            )
+            if resp.status_code in (200, 204):
+                q.put(("alive", int((time.time() - t0) * 1000), f"HTTP {resp.status_code}"))
+            else:
+                q.put(("fail", None, f"HTTP {resp.status_code}"))
+        except Exception as e:
+            q.put(("fail", None, _short_http_error(e)))
+        finally:
+            try:
+                if sess is not None:
+                    sess.close()
+            except Exception:
+                pass
+
+    for url in SB_TEST_URLS:
+        threading.Thread(target=_attempt, args=(url,), daemon=True).start()
+    deadline = time.time() + timeout + 1.5
+    fails = []
+    while time.time() < deadline:
+        rem = deadline - time.time()
+        try:
+            result = q.get(timeout=max(0.05, rem))
+        except queue.Empty:
+            break
+        if result[0] == "alive":
+            return result
+        fails.append(result)
+    if fails:
+        return ("dead", None, fails[0][2] or "нет ответа через sing-box")
+    return ("dead", None, "таймаут через sing-box")
+
+
+def _parse_sb_log_errors(log_path):
+    """Map outbound index -> first sing-box error/warning message."""
+    errors = {}
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            text = f.read()[-300000:]
+    except Exception:
+        return errors
+    for raw_line in text.splitlines():
+        line = _ANSI_RE.sub("", raw_line).strip()
+        m = re.search(r"\[out-(\d+)\]\s*:?\s*(.*)$", line)
+        if not m:
+            continue
+        idx = int(m.group(1))
+        msg = (m.group(2) or "").strip()
+        if not msg:
+            continue
+        if len(msg) > 96:
+            msg = msg[:93] + "…"
+        errors.setdefault(idx, "sing-box: " + msg)
+    return errors
+
+
+def _sb_terminate(proc, log_handle=None):
+    try:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=3)
+            except Exception:
+                proc.kill()
+    except Exception:
+        pass
+    try:
+        if log_handle is not None:
+            log_handle.close()
+    except Exception:
+        pass
+
+
+def _sb_check_chunk(core, links, timeout=6.0):
+    """Check a batch of links with a single temporary sing-box process."""
+    n = len(links)
+    results = [("dead", None, "—")] * n
+    pending = []
+    for i, link in enumerate(links):
+        info = parse_proxy_link(link)
+        fatal, _warn = link_issues(link)
+        if fatal or not info.get("addr"):
+            reason = fatal[0] if fatal else "нет адреса"
+            results[i] = ("dead", None, f"несовместима с sing-box: {reason}")
+            continue
+        try:
+            ob = _sb_outbound(info, f"out-{i}")
+        except Exception as e:
+            results[i] = ("dead", None, f"ошибка разбора ссылки: {str(e)[:50]}")
+            continue
+        if not ob:
+            results[i] = ("unknown", None, f"протокол {info.get('proto')} не проверяется sing-box")
+            continue
+        pending.append((i, ob))
+    if not pending:
+        return results
+
+    ports = _sb_free_ports(len(pending))
+    inbounds, outbounds, rules, port_by_idx = [], [], [], {}
+    for (i, ob), port in zip(pending, ports):
+        inbounds.append({"type": "mixed", "tag": f"in-{i}",
+                         "listen": "127.0.0.1", "listen_port": port})
+        outbounds.append(ob)
+        rules.append({"inbound": [f"in-{i}"], "outbound": f"out-{i}"})
+        port_by_idx[i] = port
+    outbounds.append({"type": "direct", "tag": "direct"})
+    config = {
+        "log": {"level": "warn", "timestamp": True},
+        "inbounds": inbounds,
+        "outbounds": outbounds,
+        "route": {"rules": rules, "final": "direct"},
+    }
+    tmpdir = tempfile.mkdtemp(prefix="happ_sb_")
+    cfg_path = os.path.join(tmpdir, "config.json")
+    log_path = os.path.join(tmpdir, "sing-box.log")
+    proc, log_handle = None, None
+    try:
+        with open(cfg_path, "w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False)
+        try:
+            chk = subprocess.run([core, "check", "-c", cfg_path],
+                                 capture_output=True, text=True, timeout=25,
+                                 creationflags=_SB_CREATE_NO_WINDOW)
+        except Exception as e:
+            for i, _ob in pending:
+                results[i] = ("dead", None, f"sing-box check не запустился: {str(e)[:50]}")
+            return results
+        if chk.returncode != 0:
+            if len(pending) > 1:
+                mid = len(pending) // 2
+                left_links = [links[i] for i, _ob in pending[:mid]]
+                right_links = [links[i] for i, _ob in pending[mid:]]
+                left_res = _sb_check_chunk(core, left_links, timeout)
+                right_res = _sb_check_chunk(core, right_links, timeout)
+                for (i, _ob), res in zip(pending[:mid], left_res):
+                    results[i] = res
+                for (i, _ob), res in zip(pending[mid:], right_res):
+                    results[i] = res
+                return results
+            msg_lines = [ln.strip() for ln in ((chk.stderr or "") + "\n" + (chk.stdout or "")).splitlines() if ln.strip()]
+            reason = msg_lines[-1][:90] if msg_lines else "неизвестная ошибка"
+            results[pending[0][0]] = ("dead", None, f"sing-box отверг конфиг: {reason}")
+            return results
+
+        log_handle = open(log_path, "wb")
+        proc = subprocess.Popen(
+            [core, "run", "-c", cfg_path],
+            stdout=log_handle, stderr=subprocess.STDOUT,
+            creationflags=_SB_CREATE_NO_WINDOW,
+            cwd=tmpdir,
+        )
+        probe_ports = list(port_by_idx.values())
+        ready, exited = False, False
+        deadline = time.time() + 12.0
+        while time.time() < deadline:
+            if proc.poll() is not None:
+                exited = True
+                break
+            all_up = True
+            for port in probe_ports:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.15):
+                        pass
+                except OSError:
+                    all_up = False
+                    break
+            if all_up:
+                ready = True
+                break
+            time.sleep(0.04)
+        if not ready:
+            _sb_terminate(proc, log_handle)
+            log_handle, proc = None, None
+            reason = "sing-box не запустился" + (" (процесс завершился)" if exited else " (таймаут)")
+            for i, _ob in pending:
+                results[i] = ("dead", None, reason)
+            return results
+
+        probe_results = {}
+
+        def _run_probe(i):
+            return i, _probe_sb_port(port_by_idx[i], timeout)
+
+        with ThreadPoolExecutor(max_workers=min(24, len(pending))) as ex:
+            futs = [ex.submit(_run_probe, i) for i, _ob in pending]
+            for fut in as_completed(futs):
+                try:
+                    i, res = fut.result()
+                    probe_results[i] = res
+                except Exception as e:
+                    pass
+        _sb_terminate(proc, log_handle)
+        log_handle, proc = None, None
+        errors = _parse_sb_log_errors(log_path)
+        for i, _ob in pending:
+            stt, ms, note = probe_results.get(i, ("dead", None, "таймаут через sing-box"))
+            if stt != "alive" and errors.get(i):
+                note = errors[i]
+            results[i] = (stt, ms, note)
+        return results
+    finally:
+        _sb_terminate(proc, log_handle)
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def check_links_with_singbox(links, on_result=None, log_fn=None, timeout=6.0,
+                             batch_size=48, core_path=None):
+    """Verify links through sing-box; returns [(status, ms, note), ...]."""
+    core = core_path or ensure_singbox_core(log_fn)
+    if not core:
+        out = [("unknown", None, "sing-box недоступен — проверка невозможна") for _ in links]
+        if on_result:
+            for i, res in enumerate(out):
+                try:
+                    on_result(i, res)
+                except Exception:
+                    pass
+        return out
+    results = []
+    for start in range(0, len(links), batch_size):
+        chunk = links[start:start + batch_size]
+        chunk_res = _sb_check_chunk(core, chunk, timeout=timeout)
+        for offset, res in enumerate(chunk_res):
+            gi = start + offset
+            results.append(res)
+            if on_result:
+                try:
+                    on_result(gi, res)
+                except Exception:
+                    pass
+    return results
+
+
+def check_link(link, timeout=8, core_path=None):
+    res = check_links_with_singbox([link], timeout=timeout, core_path=core_path)
+    return res[0] if res else ("dead", None, "нет ссылки")
 
 
 def http_get(url, timeout=30, headers=None, impersonate="chrome", proxy=None):
@@ -3334,7 +3868,7 @@ GREEN, RED, PURPLE, ORANGE = "#2fa36b", "#d9534f", "#7c5cbf", "#e69b2c"
 
 HWID_MODES = ["новый на каждый запрос", "новый на запуск", "фиксированный (из поля)"]
 STATUS_ORDER = {"alive": 0, "unknown": 1, "pending": 2, "dead": 3}
-STATUS_ICON = {"alive": "✅ жив", "unknown": "❓ UDP?", "pending": "— нет данных", "dead": "❌ мёртв"}
+STATUS_ICON = {"alive": "✅ жив", "unknown": "❓ неизвестно", "pending": "— нет данных", "dead": "❌ мёртв"}
 
 
 class DecoderApp:
@@ -4296,13 +4830,17 @@ class DecoderApp:
                 return
 
             raw = PARSE_STATS.get("raw", len(links))
-            dup = raw - len(links)
+            dup = PARSE_STATS.get("removed", max(0, raw - len(links)))
+            ph = PARSE_STATS.get("placeholders", 0)
             stats = {}
             for l in links:
                 p = l.split("://", 1)[0]
                 stats[p] = stats.get(p, 0) + 1
             self.log(f"\n✅ ГОТОВО! Уникальных серверов: {len(links)}")
-            self.log(f"🧮 В подписке было записей: {raw}, дублей отброшено: {dup}")
+            dup_line = f"🧮 В подписке было записей: {raw}, дублей отброшено: {dup}"
+            if ph:
+                dup_line += f", заглушек панели: {ph}"
+            self.log(dup_line)
             self.log(f"   Протоколы: {', '.join(f'{k}={v}' for k, v in sorted(stats.items()))}")
             self.log("💡 Вкладка «Ссылки и проверка»: ⚡ Проверить. Вкладка «Роутер»: 🚀 Залить.")
             self.finish(links)
@@ -4335,8 +4873,11 @@ class DecoderApp:
         if not links:
             self.log("❌ В буфере нет JSON/base64/списка ссылок.")
             return
+        raw = PARSE_STATS.get("raw", len(links))
+        dup = PARSE_STATS.get("removed", max(0, raw - len(links)))
+        extra = f", дублей отброшено: {dup}" if dup else ""
         self.log(f"✅ ГОТОВО! Уникальных серверов: {len(links)} "
-                 f"(записей было: {PARSE_STATS.get('raw', len(links))})")
+                 f"(записей было: {raw}{extra})")
         self.finish(links)
 
     def finish(self, links):
@@ -4397,21 +4938,49 @@ class DecoderApp:
 
     def check_worker(self):
         total = len(self.rows)
-        with ThreadPoolExecutor(max_workers=16) as ex:
-            futs = {ex.submit(check_link, r["link"]): r for r in self.rows}
-            done = 0
-            for fut in as_completed(futs):
-                rec = futs[fut]
-                try:
-                    stt, ms, note = fut.result()
-                except Exception as e:
-                    stt, ms, note = "dead", None, str(e)[:40]
-                rec["status"], rec["ms"], rec["note"] = stt, ms, note
-                done += 1
-                d = done
-                self.root.after(0, lambda d=d: self.progress_var.set(f"Проверено {d}/{total}..."))
-                self.root.after(0, lambda d=d: self.status_var.set(f"Проверка серверов: {d}/{total}"))
+        links = [r["link"] for r in self.rows]
+        self.log("🔎 Проверка через sing-box: реальный протокол + HTTPS-запрос через туннель...")
+        self.root.after(0, lambda: self.status_var.set("Проверка: подготовка ядра sing-box..."))
+        core = ensure_singbox_core(self.log)
+        if not core:
+            for r in self.rows:
+                r["status"], r["ms"], r["note"] = (
+                    "unknown", None, "sing-box недоступен — проверка невозможна")
+            def _no_core():
+                self.check_btn.config(state="normal")
+                self.copy_alive_btn.config(state="disabled")
+                self.progress_var.set("Проверка невозможна: не удалось получить ядро sing-box")
+                self.rebuild_tree()
+            self.busy(False, "Проверка невозможна: нет sing-box")
+            self.root.after(0, _no_core)
+            self.log("❌ Не удалось получить ядро sing-box (нужен доступ к GitHub или "
+                     "положите sing-box.exe рядом с программой). Ложные «живые» статусы не показываются.")
+            return
+        self.root.after(0, lambda: self.status_var.set(f"Проверка серверов через sing-box: 0/{total}..."))
+        done = 0
+        last_tree_ts = [0.0]
+
+        def on_result(i, res):
+            nonlocal done
+            if i < 0 or i >= len(self.rows):
+                return
+            stt, ms, note = res
+            rec = self.rows[i]
+            rec["status"], rec["ms"], rec["note"] = stt, ms, note
+            done += 1
+            d = done
+            self.root.after(0, lambda d=d: self.progress_var.set(f"Проверено {d}/{total}..."))
+            self.root.after(0, lambda d=d: self.status_var.set(f"Проверка серверов: {d}/{total}"))
+            now = time.time()
+            if now - last_tree_ts[0] >= 0.25 or done == total:
+                last_tree_ts[0] = now
                 self.root.after(0, self.rebuild_tree)
+
+        try:
+            check_links_with_singbox(links, on_result=on_result,
+                                     log_fn=self.log, timeout=6.0)
+        except Exception as e:
+            self.log(f"⚠️ Ошибка проверки sing-box: {str(e)[:120]}")
         alive = sum(1 for r in self.rows if r["status"] == "alive")
         dead = sum(1 for r in self.rows if r["status"] == "dead")
         unk = sum(1 for r in self.rows if r["status"] == "unknown")
@@ -4419,12 +4988,13 @@ class DecoderApp:
         def _fin():
             self.check_btn.config(state="normal")
             self.copy_alive_btn.config(state="normal" if alive else "disabled")
-            self.progress_var.set(f"Итог: ✅ живых {alive} · ❓ UDP {unk} · ❌ мёртвых {dead} (всего {total})")
+            self.progress_var.set(
+                f"Итог: ✅ живых {alive} · ❓ неизвестно {unk} · ❌ мёртвых {dead} (всего {total})")
             self.rebuild_tree()
 
         self.busy(False, f"Проверка завершена: живых {alive} из {total}")
         self.root.after(0, _fin)
-        self.log(f"⚡ Проверка: живых {alive}, UDP-неопределённых {unk}, мёртвых {dead} из {total}")
+        self.log(f"⚡ Проверка sing-box: живых {alive}, неизвестных {unk}, мёртвых {dead} из {total}")
 
     def _all_iids(self):
         out = []
@@ -4866,7 +5436,8 @@ class DecoderApp:
             "    Android, Android TV, iOS, macOS, Windows, Linux (*NIX), FreeBSD (*NIX)\n"
             "  • «Сброс» создаёт новую аппаратную личность, модель, платформу и HWID\n"
             "  • Разбор ответов панелей: Xray JSON, sing-box JSON, Clash YAML, Base64\n"
-            "  • Проверка доступности серверов (TCP/TLS/QUIC)\n"
+            "  • Удаление дублей серверов по каноническому ключу (имя/формат не важны)\n"
+            "  • Проверка доступности через реальный sing-box: протокол + HTTP через туннель\n"
             "  • Экспорт в sing-box 1.12+/1.14 и Clash (Mihomo), QR-коды\n"
             "  • Заливка на OpenWrt: Podkop 0.7.24, NetShift 0.9.12\n"
             "  • NetShift: режим «подписка» с HWID-подменой и failover_direct\n"
@@ -4948,13 +5519,21 @@ class DecoderApp:
           "включите маскировку клиента Happ/INCY или освободите слот устройства в личном "
           "кабинете панели (у некоторых провайдеров лимит — 1 устройство).")
         h("Вкладка 2: 🔗 Ссылки и проверка")
-        p("1. Нажмите «⚡ Проверить доступность» — программа параллельно (16 потоков) проверит "
-          "каждый сервер: TCP/TLS-хендшейк для VLESS/Trojan/VMess/AnyTLS, QUIC Initial для "
-          "Hysteria2/TUIC, обычный TCP для Shadowsocks/Socks/NaïveProxy.")
-        p("2. Результаты: ✅ жив / ❓ UDP-неопределён / ❌ мёртв.")
-        p("⚠️ Проверка показывает доступность порта и TLS/QUIC-хендшейк, а не корректность "
-          "ключа: сервер может быть «жив», но отклонять неверный UUID/пароль/транспорт. "
-          "Если ссылка не работает в NetShift, проверьте security/reality/pbk/sni и тип транспорта.")
+        p("1. Нажмите «⚡ Проверить доступность» — программа один раз скачает ядро "
+          "sing-box 1.14 (если его ещё нет рядом с программой) и проверит каждый сервер "
+          "так же, как клиент или роутер: поднимет локальный прокси для каждой ссылки, "
+          "выполнит реальный протокольный хендшейк (VLESS/REALITY, VMess, Trojan, "
+          "Shadowsocks, Hysteria2, TUIC, AnyTLS, Socks и т.д.) и запросит HTTPS-страницу "
+          "generate_204 через туннель.")
+        p("2. Результаты: ✅ жив (туннель реально пропустил HTTPS-запрос) / "
+          "❓ неизвестно (протокол не поддерживается проверкой или нет sing-box) / "
+          "❌ мёртв (в колонке «Проверка / совместимость» — ошибка из журнала sing-box).")
+        p("⚠️ Проверка идёт с этого компьютера: если сеть/провайдер компьютера и роутера "
+          "отличаются, результат может отличаться. Ошибки REALITY-ключа, UUID, пароля или "
+          "транспорта теперь видны сразу — «живыми» такие серверы не считаются.")
+        p("Дубли серверов удаляются автоматически при разборе: одинаковые серверы с разными "
+          "именами, порядком параметров, sni/peer, разной записью Shadowsocks/VMess и т.п. "
+          "схлопываются в один; число отброшенных дублей пишется в журнал.")
         p("3. Поставьте галочку «Только живые», чтобы скрыть недоступные серверы.")
         p("4. Выделите нужные серверы (Ctrl/Shift) и экспортируйте через кнопки внизу:")
         p("   • 📦 sing-box 1.12+/1.14 (TUN address, sniff/hijack-dns, reality/utls, "
